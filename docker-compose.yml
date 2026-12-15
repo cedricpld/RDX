@@ -1,0 +1,11 @@
+services:
+  rdx-signal:
+    image: ghcr.io/TON_USER_GITHUB/rdx-signal:latest
+    container_name: rdx-signal
+    restart: unless-stopped
+    ports:
+      - "47801:47801/udp"
+    environment:
+      - RDX_SIGNAL_PORT=47801
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"

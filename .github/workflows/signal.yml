@@ -1,0 +1,30 @@
+name: Build rdx-signal
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'src/bin/rdx-signal.rs'
+      - 'Dockerfile.signal'
+      - '.github/workflows/signal.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.signal
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/rdx-signal:latest

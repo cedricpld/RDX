@@ -1,0 +1,9 @@
+C:\Users\cedric.paladjian\Documents\DEV\RDX\target\release\build\chacha20poly1305/d6ebf3a5911d81af\out\chacha20poly1305-d6ebf3a5911d81af.d: C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\lib.rs C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\cipher.rs C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\../README.md
+
+C:\Users\cedric.paladjian\Documents\DEV\RDX\target\release\build\chacha20poly1305/d6ebf3a5911d81af\out\libchacha20poly1305-d6ebf3a5911d81af.rlib: C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\lib.rs C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\cipher.rs C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\../README.md
+
+C:\Users\cedric.paladjian\Documents\DEV\RDX\target\release\build\chacha20poly1305/d6ebf3a5911d81af\out\libchacha20poly1305-d6ebf3a5911d81af.rmeta: C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\lib.rs C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\cipher.rs C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\../README.md
+
+C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\lib.rs:
+C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\cipher.rs:
+C:\Users\cedric.paladjian\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\chacha20poly1305-0.10.1\src\../README.md:

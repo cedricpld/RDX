@@ -1,0 +1,13 @@
+FROM rust:1.85-alpine AS builder
+RUN apk add --no-cache musl-dev
+WORKDIR /app
+# On compile uniquement le binaire rdx-signal (zéro dépendance externe)
+RUN cargo init --name rdx-signal --bin
+COPY src/bin/rdx-signal.rs src/main.rs
+RUN cargo build --release
+
+FROM scratch
+COPY --from=builder /app/target/release/rdx-signal /rdx-signal
+EXPOSE 47801/udp
+ENV RDX_SIGNAL_PORT=47801
+ENTRYPOINT ["/rdx-signal"]
