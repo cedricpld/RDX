@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod capture;
+mod codec;
 mod config;
 mod crypto;
 mod host;
@@ -47,6 +48,7 @@ fn enable_per_monitor_dpi() {
 
 fn main() {
     enable_per_monitor_dpi();
+    net::enable_high_precision_timer();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() && args[0] != "--tray" && args[0] != "--host-ui" {
         attach_parent_console();

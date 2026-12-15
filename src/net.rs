@@ -8,18 +8,48 @@ use rand::RngCore;
 use snow::{Builder, StatelessTransportState};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
+use std::os::windows::io::AsRawSocket;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_SIGNAL: &str = "rdx.lab.cedric-paladjian.com:47801";
 const NOISE_PATTERN: &str = "Noise_KK_25519_ChaChaPoly_BLAKE2s";
 const NOISE_PROLOGUE: &[u8] = b"RDX/0.2-UDP";
 
-const CHUNK_PAYLOAD: usize = 1080; // < 1200 octets sur le fil (zéro fragmentation IP/PPPoE/VPN)
-const MAX_IN_FLIGHT: usize = 224;
+const CHUNK_PAYLOAD: usize = 1120; // < 1200 octets sur le fil (zéro fragmentation IP/PPPoE/VPN)
+const MAX_IN_FLIGHT: usize = 640;
 const MAX_MSG_SIZE: usize = 64 * 1024 * 1024;
+
+/// Active la précision de timer 1 ms sous Windows et agrandit les tampons UDP noyau à 4 Mo
+/// pour absorber les rafales 60/120 FPS sans aucune perte locale de paquets.
+pub fn enable_high_precision_timer() {
+    #[link(name = "winmm")]
+    extern "system" {
+        fn timeBeginPeriod(uPeriod: u32) -> u32;
+    }
+    unsafe {
+        let _ = timeBeginPeriod(1);
+    }
+}
+
+fn tune_udp_buffers(sock: &UdpSocket) {
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xFFFF;
+    const SO_SNDBUF: i32 = 0x1001;
+    const SO_RCVBUF: i32 = 0x1002;
+    let sz: i32 = 4 * 1024 * 1024;
+    let raw = sock.as_raw_socket() as usize;
+    unsafe {
+        let _ = setsockopt(raw, SOL_SOCKET, SO_RCVBUF, (&sz as *const i32).cast(), 4);
+        let _ = setsockopt(raw, SOL_SOCKET, SO_SNDBUF, (&sz as *const i32).cast(), 4);
+    }
+}
 
 // Types de trames internes RUDP (chiffrées dans RDXD)
 const PKT_DATA: u8 = 1;
@@ -60,15 +90,19 @@ pub struct Telemetry {
 pub struct P2pSender {
     pub tx_ctrl: Sender<Vec<u8>>,
     pub telemetry: Arc<Telemetry>,
+    pub worker: Thread,
     stop: Arc<AtomicBool>,
 }
 
 impl P2pSender {
     pub fn send_ctrl(&self, msg: Vec<u8>) -> Result<()> {
-        self.tx_ctrl.send(msg).map_err(|_| anyhow!("liaison fermée"))
+        self.tx_ctrl.send(msg).map_err(|_| anyhow!("liaison fermée"))?;
+        self.worker.unpark();
+        Ok(())
     }
     pub fn close(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.worker.unpark();
     }
 }
 
@@ -79,25 +113,30 @@ pub struct P2pLink {
     pub rx_video: Receiver<Vec<u8>>,
     pub telemetry: Arc<Telemetry>,
     pub path_label: String,
+    worker: Thread,
     stop: Arc<AtomicBool>,
     split_taken: bool,
 }
 
 impl P2pLink {
     pub fn send_ctrl(&self, msg: Vec<u8>) -> Result<()> {
-        self.tx_ctrl.send(msg).map_err(|_| anyhow!("liaison fermée"))
+        self.tx_ctrl.send(msg).map_err(|_| anyhow!("liaison fermée"))?;
+        self.worker.unpark();
+        Ok(())
     }
     pub fn send_video(&self, msg: Vec<u8>) -> Result<()> {
-        self.tx_video.send(msg).map_err(|_| anyhow!("liaison fermée"))
+        self.tx_video.send(msg).map_err(|_| anyhow!("liaison fermée"))?;
+        self.worker.unpark();
+        Ok(())
     }
     pub fn into_parts(mut self) -> (P2pSender, Receiver<Vec<u8>>, Receiver<Vec<u8>>) {
         self.split_taken = true;
         let sender = P2pSender {
             tx_ctrl: self.tx_ctrl.clone(),
             telemetry: self.telemetry.clone(),
+            worker: self.worker.clone(),
             stop: self.stop.clone(),
         };
-        // Remplacement sûr avant Drop
         let (_dtx1, drx1) = channel();
         let (_dtx2, drx2) = channel();
         let rx_c = std::mem::replace(&mut self.rx_ctrl, drx1);
@@ -110,6 +149,7 @@ impl Drop for P2pLink {
     fn drop(&mut self) {
         if !self.split_taken {
             self.stop.store(true, Ordering::Relaxed);
+            self.worker.unpark();
         }
     }
 }
@@ -663,8 +703,10 @@ fn spawn_rudp_with_cached_msg2(
     let stop_worker = stop.clone();
     let tel = telemetry.clone();
 
-    std::thread::spawn(move || {
-        let _ = sock.set_read_timeout(Some(Duration::from_millis(2)));
+    let join_handle = std::thread::spawn(move || {
+        enable_high_precision_timer();
+        tune_udp_buffers(&sock);
+        let _ = sock.set_nonblocking(true);
         let epoch = Instant::now();
         let mut tx_nonce: u64 = 1;
         let mut replay = ReplayWindow::default();
@@ -676,9 +718,9 @@ fn spawn_rudp_with_cached_msg2(
         let mut inflight: BTreeMap<u32, InFlightPkt> = BTreeMap::new();
 
         // État réception SACK
-        let mut rx_contig: u32 = 0; // tous les seq <= rx_contig ont été reçus
+        let mut rx_contig: u32 = 0;
         let mut rx_seen: HashMap<u32, ()> = HashMap::new();
-        let mut ack_dirty = false;
+        let mut unacked_pkts: u32 = 0;
         let mut last_ack_sent = Instant::now();
 
         // Réassemblage ordonné par canal (0 et 1)
@@ -779,7 +821,7 @@ fn spawn_rudp_with_cached_msg2(
                         let data = &plain[27..];
 
                         process_ack(&mut inflight, peer_ack, peer_sack, &mut srtt_us, &tel);
-                        ack_dirty = true;
+                        unacked_pkts += 1;
 
                         if seq > rx_contig && !rx_seen.contains_key(&seq) {
                             rx_seen.insert(seq, ());
@@ -845,15 +887,15 @@ fn spawn_rudp_with_cached_msg2(
             }
 
             // 3. Retransmissions rapides (SACK >= 2 trous ou RTO dynamique)
-            let rto = Duration::from_micros((srtt_us * 1.65).clamp(22_000.0, 400_000.0) as u64);
+            let rto = Duration::from_micros((srtt_us * 1.5).clamp(12_000.0, 280_000.0) as u64);
             let now = Instant::now();
             let sack_bits = make_sack_bits(rx_contig, &rx_seen);
             let mut retrans_count = 0usize;
             for (&_seq, pkt) in inflight.iter_mut() {
-                if retrans_count >= 24 {
+                if retrans_count >= 48 {
                     break;
                 }
-                let fast = pkt.sack_misses >= 2 && now.duration_since(pkt.last_sent) >= Duration::from_millis(8);
+                let fast = pkt.sack_misses >= 2 && now.duration_since(pkt.last_sent) >= Duration::from_millis(5);
                 let timed_out = now.duration_since(pkt.last_sent) >= rto;
                 if fast || timed_out {
                     pkt.plain[5..9].copy_from_slice(&rx_contig.to_le_bytes());
@@ -862,7 +904,7 @@ fn spawn_rudp_with_cached_msg2(
                     pkt.last_sent = now;
                     pkt.sack_misses = 0;
                     pkt.retransmitted = true;
-                    ack_dirty = false;
+                    unacked_pkts = 0;
                     retrans_count += 1;
                 }
             }
@@ -897,18 +939,18 @@ fn spawn_rudp_with_cached_msg2(
                     sack_misses: 0,
                     retransmitted: false,
                 });
-                ack_dirty = false;
+                unacked_pkts = 0;
                 last_ack_sent = ts;
             }
 
-            // 5. Envoi d'ACK explicite si aucun paquet sortant ne l'a embarqué
-            if ack_dirty && last_ack_sent.elapsed() >= Duration::from_millis(4) {
+            // 5. Envoi d'ACK immédiat toutes les 16 trames reçues ou après 1.5 ms
+            if unacked_pkts >= 16 || (unacked_pkts > 0 && last_ack_sent.elapsed() >= Duration::from_micros(1500)) {
                 let mut ack = [0u8; 13];
                 ack[0] = PKT_ACK;
                 ack[1..5].copy_from_slice(&rx_contig.to_le_bytes());
                 ack[5..13].copy_from_slice(&make_sack_bits(rx_contig, &rx_seen).to_le_bytes());
                 send_encrypted(&sock, &path, &ack, &mut tx_nonce, &mut enc_buf, &mut tx_bytes);
-                ack_dirty = false;
+                unacked_pkts = 0;
                 last_ack_sent = Instant::now();
             }
 
@@ -936,6 +978,16 @@ fn spawn_rudp_with_cached_msg2(
                 tx_bytes = 0;
                 rate_t0 = Instant::now();
             }
+
+            // Attente adaptative ultra-courte réveillée instantanément (< 5 µs) par unpark()
+            if ctrl_queue.is_empty() && (video_queue.is_empty() || inflight.len() >= MAX_IN_FLIGHT) {
+                let wait = if !inflight.is_empty() || unacked_pkts > 0 {
+                    Duration::from_millis(1)
+                } else {
+                    Duration::from_millis(4)
+                };
+                std::thread::park_timeout(wait);
+            }
         }
 
         // Trame de fermeture propre
@@ -943,6 +995,7 @@ fn spawn_rudp_with_cached_msg2(
         tel.connected.store(false, Ordering::Relaxed);
     });
 
+    let worker = join_handle.thread().clone();
     P2pLink {
         tx_ctrl,
         tx_video,
@@ -950,6 +1003,7 @@ fn spawn_rudp_with_cached_msg2(
         rx_video,
         telemetry,
         path_label,
+        worker,
         stop,
         split_taken: false,
     }
@@ -1054,17 +1108,17 @@ mod tests {
         // 1. Vérifie la capture DXGI sur tous les écrans présents (paysage, portrait pivoté et bureau complet)
         let mons = crate::capture::list_monitors().unwrap();
         assert!(!mons.is_empty());
-        let mut buf = Vec::new();
+        let mut surf = crate::capture::CapturedSurface::default();
         for m in &mons {
-            let mut cap = crate::capture::MultiCapturer::new(m.id).unwrap();
+            let mut cap = crate::capture::MultiCapturer::new(m.id, crate::proto::BitDepth::Bpc10).unwrap();
             assert_eq!((cap.w, cap.h), (m.w, m.h));
-            let _ = cap.frame(100, &mut buf).unwrap();
+            let _ = cap.frame(100, &mut surf).unwrap();
         }
         if mons.len() > 1 {
-            let mut cap_all = crate::capture::MultiCapturer::new(crate::proto::MON_ALL).unwrap();
-            let ok = cap_all.frame(100, &mut buf).unwrap();
+            let mut cap_all = crate::capture::MultiCapturer::new(crate::proto::MON_ALL, crate::proto::BitDepth::Bpc8).unwrap();
+            let ok = cap_all.frame(100, &mut surf).unwrap();
             assert!(ok);
-            assert_eq!(buf.len(), (cap_all.w as usize) * (cap_all.h as usize) * 4);
+            assert_eq!(surf.rgba8.len(), (cap_all.w as usize) * (cap_all.h as usize) * 4);
         }
 
         // 2. Vérifie le hole punching UDP complet via rdx-signal v2 (multi-candidats LAN + STUN + Observé)

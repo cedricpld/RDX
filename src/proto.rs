@@ -1,22 +1,143 @@
-//! Protocole applicatif binaire RDX v0.2 (transporté dans le canal RUDP chiffré Noise_KK).
+//! Protocole applicatif binaire RDX v0.3.
 use anyhow::{bail, Result};
 
 // Canal 0 (contrôle & entrées prioritaires)
 pub const AUTH: u8 = 1;           // viewer -> host : [AUTH, totp_utf8...]
 pub const AUTH_OK: u8 = 2;        // host -> viewer : [AUTH_OK, ok_u8]
-pub const MONITORS_LIST: u8 = 3;  // host -> viewer : count u8, [id u8, x i32, y i32, w u32, h u32, rot u8, name_len u8, name...]
-pub const SELECT_MONITOR: u8 = 5; // viewer -> host : monitor_sel u8 (0..N-1, ou 255 = Tous les écrans)
-pub const SET_QUALITY: u8 = 6;    // viewer -> host : color_bits u8 (32 ou 16), max_fps u8
+pub const MONITORS_LIST: u8 = 3;  // host -> viewer : liste des écrans distants
+pub const SELECT_MONITOR: u8 = 5; // viewer -> host : [SELECT_MONITOR, id_u8 (255 = Tous)]
+pub const SET_QUALITY: u8 = 6;    // viewer -> host : [SET_QUALITY, codec_u8, bit_depth_u8, quality_u8, max_fps_u8]
 
-pub const MOUSE_MOVE: u8 = 10;    // nx u16, ny u16 (0..65535 dans l'espace capturé courant)
-pub const MOUSE_BTN: u8 = 11;     // btn u8 (0=G,1=D,2=M,3=X1,4=X2), down u8
-pub const WHEEL: u8 = 12;         // dx i16, dy i16 (unités WHEEL_DELTA=120)
-pub const KEY: u8 = 13;           // scancode u16, extended u8, down u8
+pub const MOUSE_MOVE: u8 = 10;    // [MOUSE_MOVE, nx u16, ny u16]
+pub const MOUSE_BTN: u8 = 11;     // [MOUSE_BTN, btn u8, down u8]
+pub const WHEEL: u8 = 12;         // [WHEEL, dx i16, dy i16]
+pub const KEY: u8 = 13;           // [KEY, vk u16, scancode u16, extended u8, down u8]
 
-// Canal 1 (flux vidéo)
-pub const FRAME: u8 = 20;         // [FRAME, fmt u8 (32|16), mon_sel u8, cur_x u16, cur_y u16, w u32, h u32, n_tiles u32, tiles...]
+// Canal 1 (flux vidéo multi-format)
+pub const FRAME: u8 = 20;         // [FRAME, mon_sel u8, cur_x u16, cur_y u16, w u32, h u32, n_rects u32, rects...]
 
 pub const MON_ALL: u8 = 255;
+
+// Formats individuels de sous-rectangles vidéo (permet de mixer DCT mouvement + tuiles Sans Perte dans la même trame !)
+pub const RECT_DCT_JPEG: u8 = 1;      // DCT rapide (4:4:4 ou 4:2:0)
+pub const RECT_LOSSLESS_555: u8 = 2;  // 16-bit neutre symétrique 5:5:5 (zéro dérive verte) + LZ4
+pub const RECT_LOSSLESS_8: u8 = 3;    // 8-bit/canal (24/32-bit Standard) planaire delta + LZ4
+pub const RECT_LOSSLESS_10: u8 = 4;   // 10-bit/canal (30-bit Deep Color) planaire + LZ4
+pub const RECT_LOSSLESS_12: u8 = 5;   // 12-bit/canal (36-bit Studio) planaire + LZ4
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum CodecMode {
+    Hybrid = 0,   // 60/120 FPS fluide en mouvement + raffinement Sans Perte automatique à l'arrêt
+    Dct444 = 1,   // DCT Chroma 4:4:4 complet continu (texte net + vidéo fluide)
+    Dct420 = 2,   // DCT Chroma 4:2:0 continu (bande passante minimale / vidéo plein écran)
+    Lossless = 3, // 100 % Sans Perte sur chaque trame
+}
+
+impl CodecMode {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => CodecMode::Dct444,
+            2 => CodecMode::Dct420,
+            3 => CodecMode::Lossless,
+            _ => CodecMode::Hybrid,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            CodecMode::Hybrid => "Hybride (60 FPS + Sans perte auto)",
+            CodecMode::Dct444 => "Continu 4:4:4 (Texte & mouvement)",
+            CodecMode::Dct420 => "Continu 4:2:0 (Vidéo / bas débit)",
+            CodecMode::Lossless => "Sans perte pur (Planaire LZ4)",
+        }
+    }
+    pub fn short_label(self) -> &'static str {
+        match self {
+            CodecMode::Hybrid => "Hybride",
+            CodecMode::Dct444 => "4:4:4",
+            CodecMode::Dct420 => "4:2:0",
+            CodecMode::Lossless => "Lossless",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum BitDepth {
+    Bpc8 = 8,     // 8 bits / canal (Standard 24/32-bit)
+    Bpc10 = 10,   // 10 bits / canal (Deep Color 30-bit)
+    Bpc12 = 12,   // 12 bits / canal (Studio 36-bit)
+    Fast16 = 16,  // 16 bits total symétrique 5:5:5 neutre (zéro dominante verte)
+}
+
+impl BitDepth {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            10 => BitDepth::Bpc10,
+            12 => BitDepth::Bpc12,
+            16 => BitDepth::Fast16,
+            _ => BitDepth::Bpc8,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            BitDepth::Fast16 => "16-bit Neutre (5:5:5 rapide)",
+            BitDepth::Bpc8 => "8-bit / canal (32-bit sRGB)",
+            BitDepth::Bpc10 => "10-bit / canal (Deep Color)",
+            BitDepth::Bpc12 => "12-bit / canal (Studio HDR)",
+        }
+    }
+    pub fn short_label(self) -> &'static str {
+        match self {
+            BitDepth::Fast16 => "16-bit",
+            BitDepth::Bpc8 => "8-bpc",
+            BitDepth::Bpc10 => "10-bpc",
+            BitDepth::Bpc12 => "12-bpc",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct QualityParams {
+    pub codec: CodecMode,
+    pub depth: BitDepth,
+    pub quality: u8, // 30..=100
+    pub max_fps: u8, // 30..=120
+}
+
+impl Default for QualityParams {
+    fn default() -> Self {
+        Self {
+            codec: CodecMode::Hybrid,
+            depth: BitDepth::Bpc8,
+            quality: 84,
+            max_fps: 60,
+        }
+    }
+}
+
+impl QualityParams {
+    pub fn encode(self) -> Vec<u8> {
+        vec![
+            SET_QUALITY,
+            self.codec as u8,
+            self.depth as u8,
+            self.quality.clamp(30, 100),
+            self.max_fps.clamp(15, 120),
+        ]
+    }
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() < 5 || b[0] != SET_QUALITY {
+            return None;
+        }
+        Some(Self {
+            codec: CodecMode::from_u8(b[1]),
+            depth: BitDepth::from_u8(b[2]),
+            quality: b[3].clamp(30, 100),
+            max_fps: b[4].clamp(15, 120),
+        })
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct MonitorDesc {

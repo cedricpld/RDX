@@ -1,6 +1,6 @@
 [package]
 name = "rdx"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 default-run = "rdx"
 
@@ -10,6 +10,9 @@ snow = "0.9"
 rand = "0.8"
 hex = "0.4"
 lz4_flex = "0.11"
+rayon = "1.10"
+jpeg-encoder = "0.6"
+zune-jpeg = "0.4"
 totp-lite = "2"
 data-encoding = "2"
 eframe = { version = "0.30", default-features = false, features = ["glow", "default_fonts"] }
@@ -31,6 +34,7 @@ features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
   "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
   "Win32_Security_Cryptography",
 ]
 
@@ -40,3 +44,4 @@ resvg = { version = "0.44", default-features = false }
 [profile.release]
 opt-level = 3
 lto = "thin"
+codegen-units = 1

@@ -45,6 +45,8 @@ cmd /c "cargo build --release 2>&1"
 $code = $LASTEXITCODE
 Pop-Location
 if ($code) { throw "echec de compilation" }
+Stop-Process -Name rdx -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 300
 Copy-Item "$root\target\release\rdx.exe" "$root\rdx.exe" -Force
 Ok "rdx.exe pret : $root\rdx.exe"
 

@@ -1,27 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
   <defs>
-    <linearGradient id="bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#151B26"/>
-      <stop offset="100%" stop-color="#0B0E14"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="56" y1="64" x2="200" y2="192" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#60A5FA"/>
-      <stop offset="100%" stop-color="#2563EB"/>
+    <linearGradient id="surface" x1="28" y1="20" x2="228" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#262626"/>
+      <stop offset="100%" stop-color="#171717"/>
     </linearGradient>
   </defs>
 
-  <!-- Base squircle -->
-  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#bg)"/>
-  <rect x="13" y="13" width="230" height="230" rx="53" stroke="#263143" stroke-width="2"/>
+  <!-- Fond squircle sobre Windows 11 neutre -->
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="url(#surface)"/>
+  <rect x="14" y="14" width="228" height="228" rx="50" stroke="#3A3A3A" stroke-width="4"/>
 
-  <!-- Back frame (remote screen) -->
-  <rect x="92" y="58" width="108" height="82" rx="16" stroke="#4B5B73" stroke-width="10"/>
+  <!-- Écran arrière (distant) : contraste net même en 16x16 -->
+  <path d="M98 86V76C98 67.1634 105.163 60 114 60H184C192.837 60 200 67.1634 200 76V130C200 138.837 192.837 146 184 146H172"
+        stroke="#8E8E93" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
 
-  <!-- Front frame (local screen) -->
-  <rect x="56" y="116" width="108" height="82" rx="16" fill="#10151E" stroke="url(#accent)" stroke-width="11"/>
+  <!-- Écran avant (local) : blanc pur haute lisibilité -->
+  <rect x="56" y="108" width="108" height="84" rx="16" fill="#1C1C1C" stroke="#F5F5F7" stroke-width="15"/>
 
-  <!-- P2P direct link node -->
-  <path d="M132 124L154 102" stroke="#E8F0FC" stroke-width="10" stroke-linecap="round"/>
-  <circle cx="156" cy="100" r="8" fill="#E8F0FC"/>
-  <circle cx="110" cy="157" r="7" fill="#60A5FA"/>
+  <!-- Accent discret de liaison P2P -->
+  <path d="M122 136L154 104" stroke="#4CC2FF" stroke-width="13" stroke-linecap="round"/>
+  <path d="M136 104H154V122" stroke="#4CC2FF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

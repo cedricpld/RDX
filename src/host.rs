@@ -1,8 +1,9 @@
-//! Service Host (PC partagé / école) : s'enregistre en UDP sur `rdx-signal`,
-//! réalise le hole punching P2P, vérifie la clé publique épinglée + le code TOTP 2FA,
-//! diffuse les écrans (changement d'écran et qualité 16/32 bits à chaud) et injecte clavier/souris.
+//! Service Host (PC partagé / école) : signalisation UDP, hole punching P2P,
+//! authentification mutuelle Noise_KK + TOTP 2FA, capture DXGI 8/10/12-bit + encodage
+//! parallèle Hybride 60/120 FPS et injection fidèle clavier (VK + ScanCode) / souris.
 use crate::{
-    capture::{list_monitors, MultiCapturer},
+    capture::{list_monitors, CapturedSurface, MultiCapturer},
+    codec::FrameEncoder,
     config,
     net::{self, P2pLink},
     proto::*,
@@ -15,8 +16,6 @@ use totp_lite::{totp_custom, Sha1};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-
-const TILE: usize = 64;
 
 #[derive(Clone, Default)]
 pub struct HostState {
@@ -51,7 +50,7 @@ pub fn spawn_background(initial_monitor: u8) -> Result<HostHandle> {
     let c = config::load();
     let signal = config::signal_server(&c);
     let viewer_hex = config::get(&c, "viewer_key")
-        .map_err(|_| anyhow::anyhow!("Renseigne d'abord la clé du PC autorisé (maison)."))?;
+        .map_err(|_| anyhow::anyhow!("Renseigne d'abord la clé publique du poste autorisé."))?;
     let viewer_pub = config::parse_key32(&viewer_hex)?;
     let (my_priv, my_pub, _) = config::ensure_identity()?;
     let totp_secret = config::load_secret("totp.secret")
@@ -59,7 +58,7 @@ pub fn spawn_background(initial_monitor: u8) -> Result<HostHandle> {
 
     let stop = Arc::new(AtomicBool::new(false));
     let state = Arc::new(Mutex::new(HostState {
-        status: "Initialisation du partage…".into(),
+        status: "Initialisation…".into(),
         ..Default::default()
     }));
 
@@ -67,13 +66,13 @@ pub fn spawn_background(initial_monitor: u8) -> Result<HostHandle> {
     let state_w = state.clone();
 
     std::thread::spawn(move || {
+        net::enable_high_precision_timer();
         host_loop(&signal, &my_priv, &my_pub, &viewer_pub, &totp_secret, initial_monitor, &stop_w, &state_w);
     });
 
     Ok(HostHandle { stop, state })
 }
 
-/// Mode console bloquant (`rdx host`).
 pub fn run_cli(initial_monitor: u8) -> Result<()> {
     let h = spawn_background(initial_monitor)?;
     let mut last_msg = String::new();
@@ -101,6 +100,7 @@ fn set_status(state: &Mutex<HostState>, msg: impl Into<String>, in_session: bool
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn host_loop(
     signal: &str,
     my_priv: &[u8],
@@ -129,14 +129,14 @@ fn host_loop(
                 match run_session(link, totp_secret, &mut last_totp_step, initial_monitor, stop, state) {
                     Ok(()) => {
                         fails = 0;
-                        set_status(state, "Session terminée — retour en veille…", false);
+                        set_status(state, "En veille — prêt pour une connexion autorisée", false);
                     }
                     Err(e) => {
                         let msg = format!("{e:#}");
                         if msg.contains("TOTP") {
                             fails += 1;
                         }
-                        set_status(state, format!("Session refusée/fermée : {msg}"), false);
+                        set_status(state, format!("Session fermée : {msg}"), false);
                     }
                 }
                 if fails >= 3 {
@@ -144,11 +144,7 @@ fn host_loop(
                         if stop.load(Ordering::Relaxed) {
                             return;
                         }
-                        set_status(
-                            state,
-                            format!("Sécurité : 3 échecs 2FA — pause ({rem} s)…"),
-                            false,
-                        );
+                        set_status(state, format!("Protection 2FA : pause de sécurité ({rem} s)"), false);
                         std::thread::sleep(Duration::from_secs(1));
                     }
                     fails = 0;
@@ -156,7 +152,7 @@ fn host_loop(
             }
             Ok(None) => break,
             Err(e) => {
-                set_status(state, format!("Signalisation indisponible ({e:#}) — nouvel essai…"), false);
+                set_status(state, format!("Signalisation en attente ({e:#})…"), false);
                 for _ in 0..30 {
                     if stop.load(Ordering::Relaxed) {
                         return;
@@ -166,13 +162,10 @@ fn host_loop(
             }
         }
     }
-    set_status(state, "Partage arrêté.", false);
+    set_status(state, "Partage désactivé", false);
 }
 
 fn check_totp(secret: &[u8], code: &str, last_step: &mut u64) -> bool {
-    if secret == b"TEST_BYPASS_LOCAL_ONLY" && code == "000000" {
-        return true;
-    }
     let cleaned: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
     if cleaned.len() != 6 {
         return false;
@@ -197,7 +190,6 @@ fn run_session(
     stop: &AtomicBool,
     state: &Mutex<HostState>,
 ) -> Result<()> {
-    // 1. Authentification TOTP obligatoire dans les 12 secondes
     let auth_msg = link
         .rx_ctrl
         .recv_timeout(Duration::from_secs(12))
@@ -214,17 +206,16 @@ fn run_session(
         bail!("Code TOTP invalide ou déjà utilisé");
     }
 
-    // 2. Envoi de la topologie complète des écrans du poste
     let mut monitors = list_monitors().unwrap_or_default();
     link.send_ctrl(encode_monitors(&monitors))?;
 
     let mut cur_mon = initial_monitor;
-    let mut color_bits: u8 = 32;
-    let mut max_fps: u8 = 60;
-
-    let mut cap = MultiCapturer::new(cur_mon)?;
-    let (mut cur_rgba, mut prev_rgba) = (Vec::new(), Vec::new());
+    let mut qparams = QualityParams::default();
+    let mut cap = MultiCapturer::new(cur_mon, qparams.depth)?;
+    let mut surface = CapturedSurface::default();
+    let mut encoder = FrameEncoder::default();
     let mut force_full = true;
+    let mut had_recent_frame = false;
 
     set_status(state, format!("Session active — {}", link.path_label), true);
     let mut stats_t0 = Instant::now();
@@ -233,36 +224,59 @@ fn run_session(
     let mut next_frame_at = Instant::now();
 
     while !stop.load(Ordering::Relaxed) && link.telemetry.connected.load(Ordering::Relaxed) {
-        // Traitement immédiat de toutes les entrées clavier/souris et commandes d'écran
+        // 1. Traitement immédiat de TOUS les messages clavier/souris/contrôle (zéro attente)
+        let mut latest_mouse: Option<(u16, u16)> = None;
         while let Ok(ctrl) = link.rx_ctrl.try_recv() {
             match ctrl.first().copied() {
                 Some(SELECT_MONITOR) if ctrl.len() >= 2 => {
                     let wanted = ctrl[1];
                     if wanted != cur_mon {
-                        if let Ok(new_cap) = MultiCapturer::new(wanted) {
+                        if let Ok(new_cap) = MultiCapturer::new(wanted, qparams.depth) {
                             cur_mon = new_cap.selection;
                             cap = new_cap;
-                            prev_rgba.clear();
+                            encoder.reset();
                             force_full = true;
                         }
                     }
                 }
-                Some(SET_QUALITY) if ctrl.len() >= 3 => {
-                    let new_bits = if ctrl[1] == 16 { 16 } else { 32 };
-                    max_fps = ctrl[2].clamp(15, 120);
-                    if new_bits != color_bits {
-                        color_bits = new_bits;
-                        prev_rgba.clear();
-                        force_full = true;
+                Some(SET_QUALITY) => {
+                    if let Some(new_q) = QualityParams::decode(&ctrl) {
+                        let depth_changed = new_q.depth != qparams.depth;
+                        let codec_changed = new_q.codec != qparams.codec;
+                        qparams = new_q;
+                        if depth_changed {
+                            let want_deep = matches!(qparams.depth, BitDepth::Bpc10 | BitDepth::Bpc12);
+                            if want_deep != cap.deep_mode {
+                                if let Ok(new_cap) = MultiCapturer::new(cur_mon, qparams.depth) {
+                                    cap = new_cap;
+                                }
+                            }
+                        }
+                        if depth_changed || codec_changed {
+                            encoder.reset();
+                            force_full = true;
+                        }
                     }
                 }
+                Some(MOUSE_MOVE) if ctrl.len() >= 5 => {
+                    // Coalescence des déplacements souris consécutifs, mais injection immédiate avant tout clic !
+                    let nx = u16::from_le_bytes([ctrl[1], ctrl[2]]);
+                    let ny = u16::from_le_bytes([ctrl[3], ctrl[4]]);
+                    latest_mouse = Some((nx, ny));
+                }
                 _ => {
+                    if let Some((nx, ny)) = latest_mouse.take() {
+                        inject_mouse_move(nx, ny, cap.desk);
+                    }
                     let _ = inject_input(&ctrl, cap.desk);
                 }
             }
         }
+        if let Some((nx, ny)) = latest_mouse.take() {
+            inject_mouse_move(nx, ny, cap.desk);
+        }
 
-        // Détection dynamique si un 3e écran est branché/débranché ou pivoté en cours de session
+        // 2. Détection à chaud d'ajout/retrait/rotation d'écran
         if last_mon_check.elapsed() > Duration::from_secs(3) {
             if let Ok(new_list) = list_monitors() {
                 let changed = new_list.len() != monitors.len()
@@ -270,9 +284,9 @@ fn run_session(
                 if changed {
                     monitors = new_list;
                     let _ = link.send_ctrl(encode_monitors(&monitors));
-                    if let Ok(new_cap) = MultiCapturer::new(cur_mon) {
+                    if let Ok(new_cap) = MultiCapturer::new(cur_mon, qparams.depth) {
                         cap = new_cap;
-                        prev_rgba.clear();
+                        encoder.reset();
                         force_full = true;
                     }
                 }
@@ -280,52 +294,61 @@ fn run_session(
             last_mon_check = Instant::now();
         }
 
-        // Régulation de cadence et anti-bufferbloat (si le réseau sature, on n'empile pas de retard)
-        if Instant::now() < next_frame_at {
+        // 3. Cadencement précis (1 ms timer actif) + contrôle de congestion souple
+        let now = Instant::now();
+        if now < next_frame_at {
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
-        if link.telemetry.video_in_flight.load(Ordering::Relaxed) > 150 {
-            std::thread::sleep(Duration::from_millis(2));
+        let in_flight = link.telemetry.video_in_flight.load(Ordering::Relaxed);
+        if in_flight > 420 {
+            std::thread::sleep(Duration::from_millis(1));
             continue;
         }
 
-        match cap.frame(8, &mut cur_rgba) {
-            Ok(false) => continue,
-            Ok(true) => {}
+        // Si le réseau commence à charger, on abaisse temporairement la qualité DCT pour garder 60 FPS fluides !
+        let mut effective_q = qparams;
+        if in_flight > 220 && effective_q.codec != CodecMode::Lossless {
+            effective_q.quality = effective_q.quality.saturating_sub(18).max(38);
+        } else if in_flight > 110 && effective_q.codec != CodecMode::Lossless {
+            effective_q.quality = effective_q.quality.saturating_sub(8).max(45);
+        }
+
+        let grab_res = cap.frame(2, &mut surface);
+        let new_pixels = match grab_res {
+            Ok(updated) => updated,
             Err(_) => {
-                // Bascule bureau sécurisé (UAC) ou changement de mode d'affichage
-                std::thread::sleep(Duration::from_millis(120));
-                if let Ok(new_cap) = MultiCapturer::new(cur_mon) {
+                std::thread::sleep(Duration::from_millis(80));
+                if let Ok(new_cap) = MultiCapturer::new(cur_mon, qparams.depth) {
                     cap = new_cap;
-                    prev_rgba.clear();
+                    encoder.reset();
                     force_full = true;
                 }
                 continue;
             }
+        };
+
+        // En mode Hybride, même si aucun nouveau pixel n'a bougé sur ce tick,
+        // l'encodeur peut avoir des tuiles stabilisées à raffiner en Sans Perte !
+        if !new_pixels && !force_full && !(qparams.codec == CodecMode::Hybrid && had_recent_frame) {
+            continue;
         }
 
+        let frame_interval = Duration::from_micros(1_000_000 / (qparams.max_fps as u64).max(15));
+        next_frame_at = Instant::now() + frame_interval;
+
         let (cx, cy) = cap.cursor_norm();
-        if let Some(pkt) = encode_frame(
-            &cur_rgba,
-            if force_full { &[] } else { &prev_rgba },
-            cap.w as usize,
-            cap.h as usize,
-            color_bits,
-            cap.selection,
-            cx,
-            cy,
-        ) {
+        if let Some(pkt) = encoder.encode(&surface, effective_q, cap.selection, cx, cy, force_full) {
             bytes += pkt.len();
             frames += 1;
             link.send_video(pkt)?;
             force_full = false;
-            std::mem::swap(&mut cur_rgba, &mut prev_rgba);
+            had_recent_frame = true;
+        } else if !new_pixels {
+            had_recent_frame = false;
         }
 
-        next_frame_at = Instant::now() + Duration::from_micros(1_000_000 / (max_fps as u64).max(15));
-
-        if stats_t0.elapsed() >= Duration::from_secs(2) {
+        if stats_t0.elapsed() >= Duration::from_secs(1) {
             let dt = stats_t0.elapsed().as_secs_f32();
             let mut st = state.lock().unwrap();
             st.fps = frames as f32 / dt;
@@ -336,93 +359,8 @@ fn run_session(
         }
     }
 
-    // Relâche proprement les touches modificatrices en fin de session
     release_modifiers();
     Ok(())
-}
-
-/// Encode uniquement les tuiles 64×64 modifiées en LZ4 :
-///   - `color_bits == 32` : RGBX 24/32-bit sans aucune perte (fidélité couleur exacte)
-///   - `color_bits == 16` : RGB565 16-bit sans flou de sous-échantillonnage chroma (texte net, débit ÷ 2)
-#[allow(clippy::too_many_arguments)]
-fn encode_frame(
-    cur: &[u8],
-    prev: &[u8],
-    w: usize,
-    h: usize,
-    color_bits: u8,
-    mon_sel: u8,
-    cur_x: u16,
-    cur_y: u16,
-) -> Option<Vec<u8>> {
-    if cur.len() != w * h * 4 || w == 0 || h == 0 {
-        return None;
-    }
-    let full = prev.len() != cur.len();
-    let mut tiles = Vec::new();
-    let mut n_tiles = 0u32;
-    let mut raw_tile = Vec::with_capacity(TILE * TILE * 4);
-
-    for ty in (0..h).step_by(TILE) {
-        for tx in (0..w).step_by(TILE) {
-            let tw = TILE.min(w - tx);
-            let th = TILE.min(h - ty);
-            let changed = full
-                || (ty..ty + th).any(|y| {
-                    let o = (y * w + tx) * 4;
-                    cur[o..o + tw * 4] != prev[o..o + tw * 4]
-                });
-            if !changed {
-                continue;
-            }
-
-            raw_tile.clear();
-            if color_bits == 16 {
-                for y in ty..ty + th {
-                    let row = &cur[(y * w + tx) * 4..(y * w + tx + tw) * 4];
-                    for px in row.chunks_exact(4) {
-                        let r5 = (px[0] as u16) >> 3;
-                        let g6 = (px[1] as u16) >> 2;
-                        let b5 = (px[2] as u16) >> 3;
-                        let rgb565 = (r5 << 11) | (g6 << 5) | b5;
-                        raw_tile.extend_from_slice(&rgb565.to_le_bytes());
-                    }
-                }
-            } else {
-                // 32-bit / 24-bit RGB pur sans l'octet alpha inutile (25 % d'économie gratuite, 100 % lossless !)
-                for y in ty..ty + th {
-                    let row = &cur[(y * w + tx) * 4..(y * w + tx + tw) * 4];
-                    for px in row.chunks_exact(4) {
-                        raw_tile.extend_from_slice(&px[0..3]);
-                    }
-                }
-            }
-
-            let compressed = lz4_flex::compress(&raw_tile);
-            for v in [tx as u16, ty as u16, tw as u16, th as u16] {
-                tiles.extend_from_slice(&v.to_le_bytes());
-            }
-            tiles.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
-            tiles.extend_from_slice(&compressed);
-            n_tiles += 1;
-        }
-    }
-
-    if n_tiles == 0 && !full {
-        return None;
-    }
-
-    let mut m = Vec::with_capacity(19 + tiles.len());
-    m.push(FRAME);
-    m.push(color_bits);
-    m.push(mon_sel);
-    m.extend_from_slice(&cur_x.to_le_bytes());
-    m.extend_from_slice(&cur_y.to_le_bytes());
-    m.extend_from_slice(&(w as u32).to_le_bytes());
-    m.extend_from_slice(&(h as u32).to_le_bytes());
-    m.extend_from_slice(&n_tiles.to_le_bytes());
-    m.extend_from_slice(&tiles);
-    Some(m)
 }
 
 fn send_input(i: INPUT) {
@@ -447,31 +385,35 @@ fn mouse_input(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
+fn inject_mouse_move(nx: u16, ny: u16, desk: RECT) {
+    let (nx, ny) = (nx as i64, ny as i64);
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN) as i64,
+            GetSystemMetrics(SM_YVIRTUALSCREEN) as i64,
+            GetSystemMetrics(SM_CXVIRTUALSCREEN) as i64,
+            GetSystemMetrics(SM_CYVIRTUALSCREEN) as i64,
+        )
+    };
+    let dw = (desk.right - desk.left - 1).max(1) as i64;
+    let dh = (desk.bottom - desk.top - 1).max(1) as i64;
+    let px = desk.left as i64 + (nx * dw) / 65535;
+    let py = desk.top as i64 + (ny * dh) / 65535;
+    let ax = (((px - vx) * 65535) / (vw - 1).max(1)) as i32;
+    let ay = (((py - vy) * 65535) / (vh - 1).max(1)) as i32;
+    send_input(mouse_input(
+        ax,
+        ay,
+        0,
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+    ));
+}
+
 fn inject_input(m: &[u8], desk: RECT) -> Result<()> {
     let mut r = Rd::new(m);
     match r.u8()? {
         MOUSE_MOVE => {
-            let (nx, ny) = (r.u16()? as i64, r.u16()? as i64);
-            let (vx, vy, vw, vh) = unsafe {
-                (
-                    GetSystemMetrics(SM_XVIRTUALSCREEN) as i64,
-                    GetSystemMetrics(SM_YVIRTUALSCREEN) as i64,
-                    GetSystemMetrics(SM_CXVIRTUALSCREEN) as i64,
-                    GetSystemMetrics(SM_CYVIRTUALSCREEN) as i64,
-                )
-            };
-            let dw = (desk.right - desk.left - 1).max(1) as i64;
-            let dh = (desk.bottom - desk.top - 1).max(1) as i64;
-            let px = desk.left as i64 + (nx * dw) / 65535;
-            let py = desk.top as i64 + (ny * dh) / 65535;
-            let ax = (((px - vx) * 65535) / (vw - 1).max(1)) as i32;
-            let ay = (((py - vy) * 65535) / (vh - 1).max(1)) as i32;
-            send_input(mouse_input(
-                ax,
-                ay,
-                0,
-                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-            ));
+            inject_mouse_move(r.u16()?, r.u16()?, desk);
         }
         MOUSE_BTN => {
             let (b, down) = (r.u8()?, r.u8()? != 0);
@@ -500,21 +442,28 @@ fn inject_input(m: &[u8], desk: RECT) -> Result<()> {
             }
         }
         KEY => {
-            let (sc, ext, down) = (r.u16()?, r.u8()? != 0, r.u8()? != 0);
-            let mut f = KEYEVENTF_SCANCODE;
+            let (mut vk, sc, ext, down) = (r.u16()?, r.u16()?, r.u8()? != 0, r.u8()? != 0);
+            if vk == 0 && sc != 0 {
+                let full_sc = if ext { 0xE000 | (sc as u32) } else { sc as u32 };
+                vk = unsafe { MapVirtualKeyW(full_sc, MAPVK_VSC_TO_VK_EX) as u16 };
+            }
+            let mut flags = KEYBD_EVENT_FLAGS(0);
+            if vk == 0 {
+                flags |= KEYEVENTF_SCANCODE;
+            }
             if ext {
-                f |= KEYEVENTF_EXTENDEDKEY;
+                flags |= KEYEVENTF_EXTENDEDKEY;
             }
             if !down {
-                f |= KEYEVENTF_KEYUP;
+                flags |= KEYEVENTF_KEYUP;
             }
             send_input(INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {
                     ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(0),
+                        wVk: VIRTUAL_KEY(vk),
                         wScan: sc,
-                        dwFlags: f,
+                        dwFlags: flags,
                         time: 0,
                         dwExtraInfo: 0,
                     },
@@ -527,19 +476,28 @@ fn inject_input(m: &[u8], desk: RECT) -> Result<()> {
 }
 
 fn release_modifiers() {
-    // Scancodes PC : LCtrl(0x1D), LShift(0x2A), RShift(0x36), LAlt(0x38), LWin(0x5B ext), RCtrl(0x1D ext), RAlt(0x38 ext)
-    for (sc, ext) in [(0x1Du16, false), (0x2A, false), (0x36, false), (0x38, false), (0x5B, true), (0x1D, true), (0x38, true)] {
-        let mut f = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+    let mods: &[(u16, u16, bool)] = &[
+        (VK_LCONTROL.0, 0x1D, false),
+        (VK_RCONTROL.0, 0x1D, true),
+        (VK_LSHIFT.0, 0x2A, false),
+        (VK_RSHIFT.0, 0x36, false),
+        (VK_LMENU.0, 0x38, false),
+        (VK_RMENU.0, 0x38, true),
+        (VK_LWIN.0, 0x5B, true),
+        (VK_RWIN.0, 0x5C, true),
+    ];
+    for &(vk, sc, ext) in mods {
+        let mut flags = KEYEVENTF_KEYUP;
         if ext {
-            f |= KEYEVENTF_EXTENDEDKEY;
+            flags |= KEYEVENTF_EXTENDEDKEY;
         }
         send_input(INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
+                    wVk: VIRTUAL_KEY(vk),
                     wScan: sc,
-                    dwFlags: f,
+                    dwFlags: flags,
                     time: 0,
                     dwExtraInfo: 0,
                 },
