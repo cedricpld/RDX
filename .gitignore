@@ -1,0 +1,17 @@
+# Build artifacts Rust & exécutables compilés localement
+/target/
+/*.exe
+/*.pdb
+
+# Secrets & configurations locales éventuelles (au cas où RDX_DIR pointe dans le repo)
+*.key
+*.secret
+.env
+.env.*
+
+# Logs temporaires & OS
+*.log
+*.err
+Thumbs.db
+Desktop.ini
+.DS_Store

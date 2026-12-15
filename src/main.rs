@@ -1,89 +1,126 @@
+// Masque la console noire au double-clic sur rdx.exe, tout en réattachant la console si lancé depuis un terminal !
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 mod capture;
 mod config;
 mod crypto;
 mod host;
+mod icon;
+mod net;
 mod proto;
+mod tray;
+mod ui;
 mod viewer;
 
 use anyhow::{bail, Result};
-use rand::RngCore;
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 
-const HELP: &str = "RDX v0.1 — remote desktop chiffré (Noise KK + TOTP)
+const HELP: &str = "RDX v0.2 — Bureau distant P2P chiffré (Noise KK + TOTP + Hole Punching UDP)
 
-  rdx init                                   crée l'identité de cette machine, affiche sa clé publique
-  rdx monitors                               liste les écrans
-  [PC école]  rdx setup-host <clé_viewer> <adresse_maison:port>   autorise le viewer + génère la 2FA
-  [maison]    rdx setup-viewer <clé_host> [port]                  enregistre le PC école
-  [PC école]  rdx host [n°écran] [--autostart|--no-autostart]
-  [maison]    rdx view [--windowed]
+Usage :
+  rdx                                  Lance l'interface graphique (mode par défaut)
+  rdx --tray                           Lance RDX en arrière-plan (System Tray + partage actif)
+  rdx init                             Affiche (ou crée) la clé publique de ce poste
+  rdx monitors                         Liste les écrans détectés (résolutions & orientations)
+  rdx setup-host <clé_viewer> [signal] Configure le poste école en ligne de commande
+  rdx setup-viewer <clé_host> [signal] Configure le poste maison en ligne de commande
+  rdx host [n°écran] [--autostart|--no-autostart]
 ";
 
-fn main() {
-    if let Err(e) = run() { eprintln!("Erreur : {e:#}"); std::process::exit(1); }
+fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(dwProcessId: u32) -> i32;
+    }
+    unsafe {
+        let _ = AttachConsole(u32::MAX); // ATTACH_PARENT_PROCESS = -1
+    }
 }
 
-fn run() -> Result<()> {
-    let a: Vec<String> = std::env::args().skip(1).collect();
-    let a: Vec<&str> = a.iter().map(|s| s.as_str()).collect();
+fn enable_per_monitor_dpi() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+fn main() {
+    enable_per_monitor_dpi();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() && args[0] != "--tray" && args[0] != "--host-ui" {
+        attach_parent_console();
+    }
+    if let Err(e) = run(&args) {
+        attach_parent_console();
+        eprintln!("Erreur : {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run(args: &[String]) -> Result<()> {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     match a.as_slice() {
+        [] => ui::launch_gui(false, false)?,
+        ["--tray"] => ui::launch_gui(true, true)?,
+        ["--host-ui"] => ui::launch_gui(false, true)?,
         ["init"] => {
-            let (private, public) = crypto::generate_keypair();
-            config::save_secret("identity.key", &private)?;
-            let mut c = config::load();
-            c.insert("my_key".into(), hex::encode(&public));
-            config::save(&c)?;
-            println!("Clé publique de cette machine (à copier sur l'autre PC) :\n{}", hex::encode(public));
+            let (_, _, pub_hex) = config::ensure_identity()?;
+            println!("Clé publique de ce poste :\n{pub_hex}");
         }
         ["monitors"] => {
-            for (i, (n, r)) in capture::list_monitors()?.iter().enumerate() {
-                println!("{i}: {n}  {}x{} @ ({},{})", r.right - r.left, r.bottom - r.top, r.left, r.top);
+            for m in capture::list_monitors()? {
+                println!(
+                    "{}: {}  {}x{} @ ({},{}) [{}]",
+                    m.id,
+                    m.name,
+                    m.w,
+                    m.h,
+                    m.x,
+                    m.y,
+                    if m.portrait { "Portrait" } else { "Paysage" }
+                );
             }
         }
-        ["setup-host", key, addr] => {
-            if hex::decode(key)?.len() != 32 { bail!("clé invalide"); }
-            let mut secret = [0u8; 20];
-            rand::rngs::OsRng.fill_bytes(&mut secret);
-            config::save_secret("totp.secret", &secret)?;
+        ["setup-host", viewer_key, rest @ ..] => {
+            let _ = config::parse_key32(viewer_key)?;
+            let (_, _, my_hex) = config::ensure_identity()?;
             let mut c = config::load();
-            c.insert("viewer_key".into(), key.to_string());
-            c.insert("viewer_addr".into(), addr.to_string());
+            c.insert("viewer_key".into(), viewer_key.to_string());
+            if let Some(sig) = rest.first() {
+                c.insert("signal_server".into(), sig.to_string());
+            }
             config::save(&c)?;
-            let b32 = data_encoding::BASE32_NOPAD.encode(&secret);
-            println!("Ajoute ce compte dans ton application 2FA (Google Authenticator, Aegis…) :");
-            println!("  otpauth://totp/RDX:{}?secret={b32}&issuer=RDX", std::env::var("COMPUTERNAME").unwrap_or_default());
-            println!("  (ou saisie manuelle : {b32})");
-            println!("Clé publique du PC école (pour `rdx setup-viewer`) : {}", c.get("my_key").cloned().unwrap_or("lance `rdx init` d'abord".into()));
+            let (b32, uri) = config::generate_totp_secret()?;
+            println!("2FA générée : {uri}\n  (saisie manuelle : {b32})");
+            println!("Clé publique de ce poste : {my_hex}");
         }
-        ["setup-viewer", key, rest @ ..] => {
-            if hex::decode(key)?.len() != 32 { bail!("clé invalide"); }
+        ["setup-viewer", host_key, rest @ ..] => {
+            let _ = config::parse_key32(host_key)?;
+            let (_, _, _) = config::ensure_identity()?;
             let mut c = config::load();
-            c.insert("host_key".into(), key.to_string());
-            if let Some(p) = rest.first() { c.insert("listen_port".into(), p.to_string()); }
+            c.insert("host_key".into(), host_key.to_string());
+            if let Some(sig) = rest.first() {
+                c.insert("signal_server".into(), sig.to_string());
+            }
             config::save(&c)?;
-            println!("OK. Lance `rdx view`.");
+            println!("OK. Lance `rdx` pour ouvrir l'interface.");
         }
         ["host", rest @ ..] => {
-            if rest.contains(&"--autostart") { autostart(true)?; }
-            if rest.contains(&"--no-autostart") { autostart(false)?; return Ok(()); }
-            let mon = rest.iter().find_map(|s| s.parse().ok()).unwrap_or(0);
-            host::run(mon)?;
+            if rest.contains(&"--autostart") {
+                config::set_autostart(true)?;
+                println!("Démarrage automatique activé.");
+            }
+            if rest.contains(&"--no-autostart") {
+                config::set_autostart(false)?;
+                println!("Démarrage automatique désactivé.");
+                return Ok(());
+            }
+            let mon: u8 = rest.iter().find_map(|s| s.parse().ok()).unwrap_or(0);
+            host::run_cli(mon)?;
         }
-        ["view", rest @ ..] => viewer::run(rest.contains(&"--windowed"))?,
-        _ => print!("{HELP}"),
+        ["--help" | "-h" | "help"] => print!("{HELP}"),
+        other => bail!("Commande inconnue `{}`.\n\n{HELP}", other.join(" ")),
     }
-    Ok(())
-}
-
-/// Démarrage automatique à l'ouverture de session (HKCU, sans admin).
-fn autostart(on: bool) -> Result<()> {
-    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    let st = if on {
-        let exe = std::env::current_exe()?;
-        std::process::Command::new("reg").args(["add", key, "/v", "RDX", "/t", "REG_SZ", "/f", "/d", &format!("\"{}\" host", exe.display())]).status()?
-    } else {
-        std::process::Command::new("reg").args(["delete", key, "/v", "RDX", "/f"]).status()?
-    };
-    if !st.success() { bail!("reg a échoué"); }
-    println!("Démarrage auto {}", if on { "activé" } else { "désactivé" });
     Ok(())
 }

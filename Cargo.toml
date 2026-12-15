@@ -1,7 +1,8 @@
 [package]
 name = "rdx"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+default-run = "rdx"
 
 [dependencies]
 anyhow = "1"
@@ -11,8 +12,9 @@ hex = "0.4"
 lz4_flex = "0.11"
 totp-lite = "2"
 data-encoding = "2"
-winit = "0.30"
-softbuffer = "0.4"
+eframe = { version = "0.30", default-features = false, features = ["glow", "default_fonts"] }
+resvg = { version = "0.44", default-features = false }
+qrcode = { version = "0.14", default-features = false }
 raw-window-handle = "0.6"
 
 [dependencies.windows]
@@ -24,11 +26,16 @@ features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Shell",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
   "Win32_System_LibraryLoader",
   "Win32_Security_Cryptography",
 ]
+
+[build-dependencies]
+resvg = { version = "0.44", default-features = false }
 
 [profile.release]
 opt-level = 3

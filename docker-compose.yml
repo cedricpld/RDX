@@ -1,6 +1,6 @@
 services:
   rdx-signal:
-    image: ghcr.io/TON_USER_GITHUB/rdx-signal:latest
+    image: ghcr.io/cedricpld/rdx-signal:latest
     container_name: rdx-signal
     restart: unless-stopped
     ports:

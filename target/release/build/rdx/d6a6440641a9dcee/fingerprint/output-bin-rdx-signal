@@ -1,1 +1,0 @@
-{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":["anyhow","data_encoding","hex","lz4_flex","rand","raw_window_handle","snow","softbuffer","totp_lite","windows","winit"]}
