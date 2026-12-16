@@ -133,6 +133,7 @@ pub struct RdxApp {
     // Fenêtre & Tray
     hwnd_registered: bool,
     start_hidden_in_tray: bool,
+    lang_en: bool,
     quitting: bool,
     _tray: TrayGuard,
 }
@@ -276,6 +277,8 @@ impl RdxApp {
         let start_fs = conf.get("start_fullscreen").map(|v| v != "0").unwrap_or(true);
         let clip_sync = conf.get("clipboard_sync").map(|v| v != "0").unwrap_or(true);
         let show_cursor = conf.get("show_remote_cursor").map(|v| v == "1").unwrap_or(false);
+        let lang_en = conf.get("lang").map(|v| v.eq_ignore_ascii_case("en")).unwrap_or(false);
+        tray::set_english(lang_en);
         let cap_sys = conf.get("capture_sys_keys").map(|v| v != "0").unwrap_or(true);
         let local_monitors = list_monitors().unwrap_or_default();
         let initial_page = if remote_key.is_empty() && !authorized_peers.is_empty() {
@@ -343,6 +346,7 @@ impl RdxApp {
 
             hwnd_registered: false,
             start_hidden_in_tray: start_in_tray,
+            lang_en,
             quitting: false,
             _tray: tray_guard,
         }
@@ -370,6 +374,8 @@ impl RdxApp {
         self.conf.insert("start_fullscreen".into(), if self.start_fullscreen { "1" } else { "0" }.into());
         self.conf.insert("clipboard_sync".into(), if self.clipboard_sync { "1" } else { "0" }.into());
         self.conf.insert("show_remote_cursor".into(), if self.show_remote_cursor { "1" } else { "0" }.into());
+        self.conf.insert("lang".into(), if self.lang_en { "en" } else { "fr" }.into());
+        tray::set_english(self.lang_en);
         self.conf.insert("capture_sys_keys".into(), if self.capture_sys_keys { "1" } else { "0" }.into());
         let _ = config::save(&self.conf);
     }
@@ -566,6 +572,11 @@ impl eframe::App for RdxApp {
             }
             TrayAction::CopyKey => {
                 ctx.copy_text(self.my_key.clone());
+            }
+            TrayAction::CheckUpdate => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                crate::update::check_now(ctx.clone());
             }
             TrayAction::None => {}
         }
@@ -1226,11 +1237,12 @@ impl RdxApp {
                 // Pas de doublon logo/titre RDX (déjà présents dans la barre de titre Windows au-dessus)
                 ui.add_space(4.0);
 
+                let en = self.lang_en;
                 let items = [
-                    (NavPage::Control, Lucide::ArrowUpRight, "Contrôler"),
-                    (NavPage::Host, Lucide::Monitor, "Ce poste"),
-                    (NavPage::Display, Lucide::SlidersHorizontal, "Image & Couleur"),
-                    (NavPage::ClipboardNet, Lucide::Clipboard, "Presse-papiers"),
+                    (NavPage::Control, Lucide::ArrowUpRight, tr(en, "Contrôler", "Control")),
+                    (NavPage::Host, Lucide::Monitor, tr(en, "Ce poste", "This PC")),
+                    (NavPage::Display, Lucide::SlidersHorizontal, tr(en, "Image & Couleur", "Display & Color")),
+                    (NavPage::ClipboardNet, Lucide::Clipboard, tr(en, "Presse-papiers", "Clipboard")),
                 ];
 
                 let mut active_center_y: Option<f32> = None;
@@ -1282,41 +1294,92 @@ impl RdxApp {
                     ui.add_space(2.0);
                 }
 
-                // Pied du rail : version, mise à jour, mode avancé
+                // Pied du rail : version, langue FR/EN, mise à jour manuelle, mode avancé
                 {
+                    let en = self.lang_en;
                     let upd = crate::update::STATE.lock().map(|s| s.clone()).unwrap_or_default();
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.label(RichText::new(format!("RDX v{}", crate::update::VERSION)).size(11.0).color(W_SUBTEXT));
-                    if crate::update::is_elevated() {
-                        ui.label(RichText::new("Mode avancé : droits admin ✓").size(11.5).color(W_SUBTEXT));
-                    } else {
-                        ui.add_enabled(
-                            false,
-                            egui::Button::new(RichText::new("Mode avancé (bientôt)").size(11.5).color(W_SUBTEXT)),
-                        )
-                        .on_disabled_hover_text("Bientôt disponible (poste distant, admin requis) :\n• Connexion même si le PC est verrouillé\n• Écrans virtuels calqués sur les moniteurs du PC local");
-                    }
-                    ui.add_space(4.0);
-                    match upd {
-                        crate::update::UpdState::Available(rel) => {
-                            if ui
-                                .add_sized([ui.available_width(), 30.0], egui::Button::new(
-                                    RichText::new(format!("Mettre à jour (v{})", rel.version)).color(Color32::BLACK),
-                                ).fill(W_ACCENT))
-                                .on_hover_text("Télécharge la nouvelle version depuis GitHub, remplace rdx.exe et relance RDX")
-                                .clicked()
-                            {
-                                crate::update::start_install(rel, ctx.clone());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("RDX v{}", crate::update::VERSION)).size(11.0).color(W_SUBTEXT));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let lbl = if en { "EN" } else { "FR" };
+                                if ui
+                                    .add(egui::Button::new(RichText::new(lbl).size(10.5).color(W_TEXT)).min_size(Vec2::new(28.0, 20.0)))
+                                    .on_hover_text(tr(en, "Switch to English", "Passer en français"))
+                                    .clicked()
+                                {
+                                    self.lang_en = !self.lang_en;
+                                    self.persist_conf();
+                                }
+                            });
+                        });
+                        if crate::update::is_elevated() {
+                            ui.label(RichText::new(tr(en, "Mode avancé : droits admin ✓", "Advanced mode: admin ✓")).size(11.5).color(W_SUBTEXT));
+                        } else {
+                            ui.add_enabled(
+                                false,
+                                egui::Button::new(RichText::new(tr(en, "Mode avancé (bientôt)", "Advanced mode (soon)")).size(11.5).color(W_SUBTEXT)),
+                            )
+                            .on_disabled_hover_text(tr(
+                                en,
+                                "Bientôt disponible (poste distant, admin requis) :\n• Connexion même si le PC est verrouillé\n• Écrans virtuels calqués sur les moniteurs du PC local",
+                                "Coming soon (remote host, admin required):\n• Connect even when the PC is locked\n• Virtual displays matching local monitors",
+                            ));
+                        }
+                        ui.add_space(4.0);
+                        match upd {
+                            crate::update::UpdState::Available(rel) => {
+                                if ui
+                                    .add_sized(
+                                        [ui.available_width(), 28.0],
+                                        egui::Button::new(
+                                            RichText::new(format!("{} (v{})", tr(en, "Mettre à jour", "Update"), rel.version))
+                                                .color(Color32::BLACK),
+                                        )
+                                        .fill(W_ACCENT),
+                                    )
+                                    .on_hover_text(tr(
+                                        en,
+                                        "Télécharge la nouvelle version depuis GitHub, remplace rdx.exe et relance RDX",
+                                        "Downloads the new release from GitHub, replaces rdx.exe and restarts RDX",
+                                    ))
+                                    .clicked()
+                                {
+                                    crate::update::start_install(rel, ctx.clone());
+                                }
+                            }
+                            crate::update::UpdState::Checking => {
+                                ui.label(RichText::new(tr(en, "Vérification MAJ…", "Checking updates…")).size(11.5).color(W_SUBTEXT));
+                            }
+                            crate::update::UpdState::Installing => {
+                                ui.label(RichText::new(tr(en, "Mise à jour en cours…", "Updating…")).size(11.5).color(W_SUBTEXT));
+                            }
+                            crate::update::UpdState::UpToDate => {
+                                if ui
+                                    .add_sized([ui.available_width(), 24.0], egui::Button::new(RichText::new(tr(en, "À jour ✓ · Vérifier", "Up to date ✓ · Check")).size(11.0)))
+                                    .clicked()
+                                {
+                                    crate::update::check_now(ctx.clone());
+                                }
+                            }
+                            crate::update::UpdState::Failed(e) => {
+                                if ui
+                                    .add_sized([ui.available_width(), 24.0], egui::Button::new(RichText::new(tr(en, "Réessayer MAJ", "Retry update")).size(11.0)))
+                                    .on_hover_text(e)
+                                    .clicked()
+                                {
+                                    crate::update::check_now(ctx.clone());
+                                }
+                            }
+                            crate::update::UpdState::Idle => {
+                                if ui
+                                    .add_sized([ui.available_width(), 24.0], egui::Button::new(RichText::new(tr(en, "Vérifier les MAJ", "Check for updates")).size(11.0)))
+                                    .clicked()
+                                {
+                                    crate::update::check_now(ctx.clone());
+                                }
                             }
                         }
-                        crate::update::UpdState::Installing => {
-                            ui.label(RichText::new("Mise à jour en cours…").size(12.0).color(W_SUBTEXT));
-                        }
-                        crate::update::UpdState::Failed(e) => {
-                            ui.label(RichText::new(format!("Échec MAJ : {e}")).size(11.0).color(W_SUBTEXT));
-                        }
-                        crate::update::UpdState::Idle => {}
-                    }
                     });
                 }
 
@@ -1332,11 +1395,12 @@ impl RdxApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(W_BG).inner_margin(Margin::symmetric(26.0, 20.0)))
             .show(ctx, |ui| {
+                let en = self.lang_en;
                 let page_title = match self.page {
-                    NavPage::Control => "Contrôler un poste",
-                    NavPage::Host => "Ce poste",
-                    NavPage::Display => "Image & Couleur",
-                    NavPage::ClipboardNet => "Presse-papiers & Réseau",
+                    NavPage::Control => tr(en, "Contrôler un poste", "Control a PC"),
+                    NavPage::Host => tr(en, "Ce poste", "This PC"),
+                    NavPage::Display => tr(en, "Image & Couleur", "Display & Color"),
+                    NavPage::ClipboardNet => tr(en, "Presse-papiers & Réseau", "Clipboard & Network"),
                 };
                 ui.label(RichText::new(page_title).size(22.0).strong().color(W_TEXT));
                 ui.add_space(12.0);
@@ -2812,6 +2876,11 @@ fn remote_cursor_to_egui(shape: u8) -> egui::CursorIcon {
         10 => egui::CursorIcon::Crosshair,
         _ => egui::CursorIcon::Default,
     }
+}
+
+#[inline]
+fn tr(en: bool, fr: &'static str, en_s: &'static str) -> &'static str {
+    if en { en_s } else { fr }
 }
 
 fn short_hex(s: &str) -> String {

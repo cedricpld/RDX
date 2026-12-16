@@ -17,6 +17,7 @@ const ID_OPEN: usize = 1001;
 const ID_TOGGLE_HOST: usize = 1002;
 const ID_COPY_KEY: usize = 1003;
 const ID_QUIT: usize = 1004;
+const ID_CHECK_UPDATE: usize = 1005;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
@@ -25,11 +26,17 @@ pub enum TrayAction {
     ToggleHost = 2,
     CopyKey = 3,
     Quit = 4,
+    CheckUpdate = 5,
 }
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static HOST_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LANG_EN: AtomicBool = AtomicBool::new(false);
 static PENDING_ACTION: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_english(en: bool) {
+    LANG_EN.store(en, Ordering::Relaxed);
+}
 
 pub fn register_main_hwnd(hwnd: isize) {
     MAIN_HWND.store(hwnd, Ordering::Relaxed);
@@ -66,6 +73,7 @@ pub fn take_action() -> TrayAction {
         2 => TrayAction::ToggleHost,
         3 => TrayAction::CopyKey,
         4 => TrayAction::Quit,
+        5 => TrayAction::CheckUpdate,
         _ => TrayAction::None,
     }
 }
@@ -173,16 +181,23 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 restore_main_window();
             } else if ev == WM_RBUTTONUP {
                 if let Ok(menu) = CreatePopupMenu() {
-                    let toggle_lbl = if HOST_ACTIVE.load(Ordering::Relaxed) {
-                        w!("Arrêter le partage")
-                    } else {
-                        w!("Activer le partage")
+                    let en = LANG_EN.load(Ordering::Relaxed);
+                    let open_lbl = if en { w!("Open") } else { w!("Ouvrir") };
+                    let toggle_lbl = match (HOST_ACTIVE.load(Ordering::Relaxed), en) {
+                        (true, true) => w!("Stop sharing"),
+                        (true, false) => w!("Arrêter le partage"),
+                        (false, true) => w!("Start sharing"),
+                        (false, false) => w!("Activer le partage"),
                     };
-                    let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, PCWSTR(w!("Ouvrir").as_ptr()));
+                    let copy_lbl = if en { w!("Copy my public key") } else { w!("Copier ma clé publique") };
+                    let upd_lbl = if en { w!("Check for updates") } else { w!("Vérifier les mises à jour") };
+                    let quit_lbl = if en { w!("Quit") } else { w!("Quitter") };
+                    let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, PCWSTR(open_lbl.as_ptr()));
                     let _ = AppendMenuW(menu, MF_STRING, ID_TOGGLE_HOST, PCWSTR(toggle_lbl.as_ptr()));
-                    let _ = AppendMenuW(menu, MF_STRING, ID_COPY_KEY, PCWSTR(w!("Copier ma clé publique").as_ptr()));
+                    let _ = AppendMenuW(menu, MF_STRING, ID_COPY_KEY, PCWSTR(copy_lbl.as_ptr()));
+                    let _ = AppendMenuW(menu, MF_STRING, ID_CHECK_UPDATE, PCWSTR(upd_lbl.as_ptr()));
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                    let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, PCWSTR(w!("Quitter").as_ptr()));
+                    let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, PCWSTR(quit_lbl.as_ptr()));
 
                     let mut pt = POINT::default();
                     let _ = GetCursorPos(&mut pt);
@@ -207,6 +222,10 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                         }
                         ID_COPY_KEY => {
                             PENDING_ACTION.store(TrayAction::CopyKey as u8, Ordering::Relaxed);
+                        }
+                        ID_CHECK_UPDATE => {
+                            PENDING_ACTION.store(TrayAction::CheckUpdate as u8, Ordering::Relaxed);
+                            restore_main_window();
                         }
                         ID_QUIT => {
                             PENDING_ACTION.store(TrayAction::Quit as u8, Ordering::Relaxed);

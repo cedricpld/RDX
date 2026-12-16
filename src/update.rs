@@ -108,6 +108,8 @@ pub fn install(rel: &Release) -> Result<()> {
 pub enum UpdState {
     #[default]
     Idle,
+    Checking,
+    UpToDate,
     Available(Release),
     Installing,
     Failed(String),
@@ -130,6 +132,31 @@ pub fn spawn_checker(ctx: eframe::egui::Context) {
                 ctx.request_repaint();
             }
             std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+        })
+        .ok();
+}
+
+/// Déclenche une vérification immédiate (bouton UI ou clic droit dans le Tray).
+pub fn check_now(ctx: eframe::egui::Context) {
+    if let Ok(mut s) = STATE.lock() {
+        if matches!(*s, UpdState::Checking | UpdState::Installing) {
+            return;
+        }
+        *s = UpdState::Checking;
+    }
+    ctx.request_repaint();
+    std::thread::Builder::new()
+        .name("rdx-update-now".into())
+        .spawn(move || {
+            let next = match check() {
+                Ok(Some(rel)) => UpdState::Available(rel),
+                Ok(None) => UpdState::UpToDate,
+                Err(e) => UpdState::Failed(format!("{e:#}")),
+            };
+            if let Ok(mut s) = STATE.lock() {
+                *s = next;
+            }
+            ctx.request_repaint();
         })
         .ok();
 }
