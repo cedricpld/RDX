@@ -1,4 +1,4 @@
-name: release-rdx
+name: release-remdx
 
 on:
   push:
@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-rdx
+  group: release-remdx
   cancel-in-progress: false
 
 jobs:
@@ -41,14 +41,14 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          cargo build --release --bin rdx --target x86_64-pc-windows-gnu
-          Copy-Item target\x86_64-pc-windows-gnu\release\rdx.exe rdx.exe
+          cargo build --release --bin remdx --target x86_64-pc-windows-gnu
+          Copy-Item target\x86_64-pc-windows-gnu\release\remdx.exe remdx.exe
 
       - name: Release GitHub
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
-          name: RDX v${{ steps.ver.outputs.version }}
+          name: RemDX v${{ steps.ver.outputs.version }}
           body: "Build automatique de ${{ github.sha }} — ${{ github.event.head_commit.message }}"
-          files: rdx.exe
+          files: remdx.exe
           make_latest: true

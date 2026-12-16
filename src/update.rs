@@ -43,7 +43,7 @@ fn json_str(body: &str, key: &str, from: usize) -> Option<(String, usize)> {
 /// Renvoie la release si elle est strictement plus rÃ©cente que la version en cours.
 pub fn check() -> Result<Option<Release>> {
     let out = Command::new("curl.exe")
-        .args(["-fsSL", "--max-time", "10", "-H", "User-Agent: RDX-updater", API])
+        .args(["-fsSL", "--max-time", "10", "-H", "User-Agent: RemDX-updater", API])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .context("curl.exe introuvable")?;
@@ -57,7 +57,7 @@ pub fn check() -> Result<Option<Release>> {
     let mut url = None;
     while let Some((u, p)) = json_str(&body, "browser_download_url", pos) {
         pos = p;
-        if u.to_ascii_lowercase().ends_with("/rdx.exe") {
+        if u.to_ascii_lowercase().ends_with("/remdx.exe") || u.to_ascii_lowercase().ends_with("/rdx.exe") {
             url = Some(u);
             break;
         }
@@ -74,7 +74,7 @@ pub fn check() -> Result<Option<Release>> {
 pub fn install(rel: &Release) -> Result<()> {
     let exe = std::env::current_exe()?;
     let dir = exe.parent().context("dossier exe")?;
-    let new_exe = dir.join("rdx.update.exe");
+    let new_exe = dir.join("remdx.update.exe");
     let st = Command::new("curl.exe")
         .args(["-fsSL", "--max-time", "300", "-o"])
         .arg(&new_exe)
@@ -85,7 +85,7 @@ pub fn install(rel: &Release) -> Result<()> {
         let _ = std::fs::remove_file(&new_exe);
         bail!("TÃ©lÃ©chargement Ã©chouÃ©");
     }
-    let script = dir.join("rdx-update.cmd");
+    let script = dir.join("remdx-update.cmd");
     let pid = std::process::id();
     std::fs::write(
         &script,

@@ -141,14 +141,14 @@ pub struct RdxApp {
 pub fn launch_gui(start_in_tray: bool, auto_host: bool) -> anyhow::Result<()> {
     // Lance le thread dédié `GetMessageW` du hook clavier AVANT OpenGL (évite tout LowLevelHooksTimeout !)
     viewer::start_keyboard_subsystem();
-    let _ = std::fs::remove_file(std::env::current_exe()?.with_file_name("rdx.update.exe"));
+    let _ = std::fs::remove_file(std::env::current_exe()?.with_file_name("remdx.update.exe"));
 
     let (_, _, my_key) = config::ensure_identity()?;
     let conf = config::load();
     let tray_guard = tray::spawn_tray();
 
     let viewport = egui::ViewportBuilder::default()
-        .with_title(format!("RDX {}", crate::update::VERSION))
+        .with_title(format!("RemDX {}", crate::update::VERSION))
         .with_inner_size([790.0, 530.0])
         .with_min_inner_size([660.0, 450.0])
         .with_icon(Arc::new(icon::window_icon()));
@@ -159,7 +159,7 @@ pub fn launch_gui(start_in_tray: bool, auto_host: bool) -> anyhow::Result<()> {
     };
 
     eframe::run_native(
-        "RDX",
+        "RemDX",
         opts,
         Box::new(move |cc| {
             setup_winui3_visuals(&cc.egui_ctx);
@@ -1242,7 +1242,7 @@ impl RdxApp {
                     (NavPage::Control, Lucide::ArrowUpRight, tr(en, "Contrôler", "Control")),
                     (NavPage::Host, Lucide::Monitor, tr(en, "Ce poste", "This PC")),
                     (NavPage::Display, Lucide::SlidersHorizontal, tr(en, "Image & Couleur", "Display & Color")),
-                    (NavPage::ClipboardNet, Lucide::Clipboard, tr(en, "Presse-papiers", "Clipboard")),
+                    (NavPage::ClipboardNet, Lucide::SlidersHorizontal, tr(en, "Paramètres", "Settings")),
                 ];
 
                 let mut active_center_y: Option<f32> = None;
@@ -1294,92 +1294,82 @@ impl RdxApp {
                     ui.add_space(2.0);
                 }
 
-                // Pied du rail : version, langue FR/EN, mise à jour manuelle, mode avancé
+                // Pied du rail : badge d'état discret + version + petit bouton MAJ à côté
                 {
                     let en = self.lang_en;
                     let upd = crate::update::STATE.lock().map(|s| s.clone()).unwrap_or_default();
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("RDX v{}", crate::update::VERSION)).size(11.0).color(W_SUBTEXT));
+                            ui.label(RichText::new(format!("RemDX v{}", crate::update::VERSION)).size(11.0).color(W_SUBTEXT));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let lbl = if en { "EN" } else { "FR" };
-                                if ui
-                                    .add(egui::Button::new(RichText::new(lbl).size(10.5).color(W_TEXT)).min_size(Vec2::new(28.0, 20.0)))
-                                    .on_hover_text(tr(en, "Switch to English", "Passer en français"))
-                                    .clicked()
-                                {
-                                    self.lang_en = !self.lang_en;
-                                    self.persist_conf();
+                                match upd {
+                                    crate::update::UpdState::Available(rel) => {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(format!("v{}", rel.version)).size(10.5).color(Color32::BLACK),
+                                                )
+                                                .fill(W_ACCENT)
+                                                .min_size(Vec2::new(42.0, 20.0)),
+                                            )
+                                            .on_hover_text(tr(
+                                                en,
+                                                "Installer la mise à jour depuis GitHub",
+                                                "Install update from GitHub",
+                                            ))
+                                            .clicked()
+                                        {
+                                            crate::update::start_install(rel, ctx.clone());
+                                        }
+                                    }
+                                    crate::update::UpdState::Checking => {
+                                        ui.label(RichText::new("…").size(11.0).color(W_SUBTEXT));
+                                    }
+                                    crate::update::UpdState::Installing => {
+                                        ui.label(RichText::new(tr(en, "MAJ…", "Updating…")).size(10.5).color(W_ACCENT));
+                                    }
+                                    crate::update::UpdState::UpToDate => {
+                                        let r = ui
+                                            .add(egui::Button::new(RichText::new("✓").size(10.5).color(W_OK)).min_size(Vec2::new(22.0, 20.0)))
+                                            .on_hover_text(tr(en, "À jour — cliquer pour revérifier", "Up to date — click to recheck"));
+                                        if r.clicked() {
+                                            crate::update::check_now(ctx.clone());
+                                        }
+                                    }
+                                    crate::update::UpdState::Failed(e) => {
+                                        let r = ui
+                                            .add(egui::Button::new(RichText::new("!").size(10.5).color(W_CLOSE_RED)).min_size(Vec2::new(22.0, 20.0)))
+                                            .on_hover_text(e);
+                                        if r.clicked() {
+                                            crate::update::check_now(ctx.clone());
+                                        }
+                                    }
+                                    crate::update::UpdState::Idle => {
+                                        let r = ui
+                                            .add(egui::Button::new(RichText::new("↻").size(11.0).color(W_SUBTEXT)).min_size(Vec2::new(22.0, 20.0)))
+                                            .on_hover_text(tr(en, "Vérifier les mises à jour", "Check for updates"));
+                                        if r.clicked() {
+                                            crate::update::check_now(ctx.clone());
+                                        }
+                                    }
                                 }
                             });
                         });
-                        if crate::update::is_elevated() {
-                            ui.label(RichText::new(tr(en, "Mode avancé : droits admin ✓", "Advanced mode: admin ✓")).size(11.5).color(W_SUBTEXT));
-                        } else {
-                            ui.add_enabled(
-                                false,
-                                egui::Button::new(RichText::new(tr(en, "Mode avancé (bientôt)", "Advanced mode (soon)")).size(11.5).color(W_SUBTEXT)),
-                            )
-                            .on_disabled_hover_text(tr(
-                                en,
-                                "Bientôt disponible (poste distant, admin requis) :\n• Connexion même si le PC est verrouillé\n• Écrans virtuels calqués sur les moniteurs du PC local",
-                                "Coming soon (remote host, admin required):\n• Connect even when the PC is locked\n• Virtual displays matching local monitors",
-                            ));
-                        }
                         ui.add_space(4.0);
-                        match upd {
-                            crate::update::UpdState::Available(rel) => {
-                                if ui
-                                    .add_sized(
-                                        [ui.available_width(), 28.0],
-                                        egui::Button::new(
-                                            RichText::new(format!("{} (v{})", tr(en, "Mettre à jour", "Update"), rel.version))
-                                                .color(Color32::BLACK),
-                                        )
-                                        .fill(W_ACCENT),
-                                    )
-                                    .on_hover_text(tr(
-                                        en,
-                                        "Télécharge la nouvelle version depuis GitHub, remplace rdx.exe et relance RDX",
-                                        "Downloads the new release from GitHub, replaces rdx.exe and restarts RDX",
-                                    ))
-                                    .clicked()
-                                {
-                                    crate::update::start_install(rel, ctx.clone());
-                                }
-                            }
-                            crate::update::UpdState::Checking => {
-                                ui.label(RichText::new(tr(en, "Vérification MAJ…", "Checking updates…")).size(11.5).color(W_SUBTEXT));
-                            }
-                            crate::update::UpdState::Installing => {
-                                ui.label(RichText::new(tr(en, "Mise à jour en cours…", "Updating…")).size(11.5).color(W_SUBTEXT));
-                            }
-                            crate::update::UpdState::UpToDate => {
-                                if ui
-                                    .add_sized([ui.available_width(), 24.0], egui::Button::new(RichText::new(tr(en, "À jour ✓ · Vérifier", "Up to date ✓ · Check")).size(11.0)))
-                                    .clicked()
-                                {
-                                    crate::update::check_now(ctx.clone());
-                                }
-                            }
-                            crate::update::UpdState::Failed(e) => {
-                                if ui
-                                    .add_sized([ui.available_width(), 24.0], egui::Button::new(RichText::new(tr(en, "Réessayer MAJ", "Retry update")).size(11.0)))
-                                    .on_hover_text(e)
-                                    .clicked()
-                                {
-                                    crate::update::check_now(ctx.clone());
-                                }
-                            }
-                            crate::update::UpdState::Idle => {
-                                if ui
-                                    .add_sized([ui.available_width(), 24.0], egui::Button::new(RichText::new(tr(en, "Vérifier les MAJ", "Check for updates")).size(11.0)))
-                                    .clicked()
-                                {
-                                    crate::update::check_now(ctx.clone());
-                                }
-                            }
-                        }
+                        // Badge d'état discret (Portable vs Avancé Admin)
+                        let (badge_txt, badge_col) = if crate::update::is_elevated() {
+                            (tr(en, "Mode avancé · Admin", "Advanced · Admin"), W_OK)
+                        } else {
+                            (tr(en, "Mode portable", "Portable mode"), W_SUBTEXT)
+                        };
+                        egui::Frame::none()
+                            .fill(Color32::from_rgb(38, 38, 38))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(52, 52, 52)))
+                            .rounding(Rounding::same(4.0))
+                            .inner_margin(Margin::symmetric(8.0, 3.0))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(badge_txt).size(10.5).color(badge_col));
+                            });
                     });
                 }
 
@@ -1400,7 +1390,7 @@ impl RdxApp {
                     NavPage::Control => tr(en, "Contrôler un poste", "Control a PC"),
                     NavPage::Host => tr(en, "Ce poste", "This PC"),
                     NavPage::Display => tr(en, "Image & Couleur", "Display & Color"),
-                    NavPage::ClipboardNet => tr(en, "Presse-papiers & Réseau", "Clipboard & Network"),
+                    NavPage::ClipboardNet => tr(en, "Paramètres", "Settings"),
                 };
                 ui.label(RichText::new(page_title).size(22.0).strong().color(W_TEXT));
                 ui.add_space(12.0);
@@ -1433,6 +1423,7 @@ impl RdxApp {
     }
 
     fn page_control(&mut self, ctx: &egui::Context, ui: &mut Ui) {
+        let en = self.lang_en;
         let busy = self.connect_job.is_some();
 
         // Sélecteur rapide de postes distants enregistrés (si au moins 1 enregistré)
@@ -1442,7 +1433,7 @@ impl RdxApp {
                 .iter()
                 .find(|r| r.key == self.remote_key_input.trim())
                 .map(|r| r.name.clone())
-                .unwrap_or_else(|| "Poste personnalisé…".into());
+                .unwrap_or_else(|| tr(en, "Poste personnalisé…", "Custom PC…").into());
             let mut pick_key: Option<String> = None;
             let mut del_key: Option<String> = None;
             let mut start_rename = false;
@@ -1456,8 +1447,8 @@ impl RdxApp {
                 &mut self.icons,
                 "ctrl_saved_list",
                 Lucide::Layers,
-                "Postes distants enregistrés",
-                "Sélectionne, renomme ou retire un poste enregistré",
+                tr(en, "Postes distants enregistrés", "Saved remote PCs"),
+                tr(en, "Sélectionne, renomme ou retire un poste enregistré", "Select, rename, or remove a saved PC"),
                 if can_edit { 290.0 } else { 196.0 },
                 |ui, icons, r| {
                     if is_renaming {
@@ -1487,7 +1478,7 @@ impl RdxApp {
                         });
                         if can_edit {
                             let ren_r = Rect::from_min_size(Pos2::new(dr.right() + 6.0, r.center().y - 15.0), Vec2::new(72.0, 30.0));
-                            if win11_neutral_btn_rect(ui, ctx, icons, ren_r, None, "Renommer") {
+                            if win11_neutral_btn_rect(ui, ctx, icons, ren_r, None, tr(en, "Renommer", "Rename")) {
                                 start_rename = true;
                             }
                             let xr = Rect::from_min_size(Pos2::new(r.right() - 32.0, r.center().y - 15.0), Vec2::new(32.0, 30.0));
@@ -1525,7 +1516,8 @@ impl RdxApp {
 
         let key_badge = config::parse_key32(&self.remote_key_input).ok().map(|k| {
             format!(
-                "Clé valide · {}…{}",
+                "{} · {}…{}",
+                tr(en, "Clé valide", "Valid key"),
                 hex::encode(&k[..2]).to_uppercase(),
                 hex::encode(&k[30..]).to_uppercase()
             )
@@ -1538,13 +1530,13 @@ impl RdxApp {
             &mut self.icons,
             "ctrl_remote_key",
             Lucide::Monitor,
-            "Clé publique du poste distant",
+            tr(en, "Clé publique du poste distant", "Remote PC public key"),
             key_badge.as_deref(),
             &mut self.remote_key_input,
-            "Clé publique du poste distant (64 caractères)",
+            tr(en, "Clé publique du poste distant (64 caractères)", "Remote PC public key (64 chars)"),
             !busy,
             Lucide::ClipboardPaste,
-            "Coller",
+            tr(en, "Coller", "Paste"),
             || {
                 if let Ok(c) = clipboard::get_text_direct() {
                     pasted = Some(c.trim().to_string());
@@ -1567,8 +1559,8 @@ impl RdxApp {
                 &mut self.icons,
                 "ctrl_save_remote",
                 Lucide::Check,
-                "Enregistrer ce poste dans le carnet",
-                "Donne un nom pour le retrouver en un clic",
+                tr(en, "Enregistrer ce poste dans le carnet", "Save this PC"),
+                tr(en, "Donne un nom pour le retrouver en un clic", "Give it a name for 1-click access"),
                 238.0,
                 |ui, icons, r| {
                     let btn_w = 96.0;
@@ -1578,10 +1570,10 @@ impl RdxApp {
                         nr,
                         egui::TextEdit::singleline(&mut self.new_remote_name)
                             .font(FontId::proportional(12.2))
-                            .hint_text(RichText::new("Nom (ex. PC École)").color(W_DIM))
+                            .hint_text(RichText::new(tr(en, "Nom (ex. PC École)", "Name (e.g. School PC)")).color(W_DIM))
                             .margin(Margin::symmetric(8.0, 6.0)),
                     );
-                    if win11_neutral_btn_rect(ui, ctx, icons, br, Some(Lucide::Check), "Enregistrer") {
+                    if win11_neutral_btn_rect(ui, ctx, icons, br, Some(Lucide::Check), tr(en, "Enregistrer", "Save")) {
                         save_now = true;
                     }
                 },
@@ -1612,8 +1604,8 @@ impl RdxApp {
             &mut self.icons,
             "ctrl_totp_row",
             Lucide::ShieldCheck,
-            "Double authentification (2FA)",
-            "Code temporaire à 6 chiffres (application 2FA)",
+            tr(en, "Double authentification (2FA)", "Two-factor authentication (2FA)"),
+            tr(en, "Code temporaire à 6 chiffres (application 2FA)", "6-digit temporary code (authenticator app)"),
             254.0,
             |ui, _icons, r| {
                 let btn_w = 118.0;
@@ -1623,14 +1615,14 @@ impl RdxApp {
 
                 let edit = egui::TextEdit::singleline(&mut self.totp_input)
                     .font(FontId::proportional(13.5))
-                    .hint_text(RichText::new("Code 6 chiffres").color(W_DIM))
+                    .hint_text(RichText::new(tr(en, "Code 6 chiffres", "6-digit code")).color(W_DIM))
                     .margin(Margin::symmetric(10.0, 7.0));
                 let er = ui.put(inp_rect, edit);
                 if er.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_connect {
                     launch_now = true;
                 }
 
-                if win11_accent_btn_rect(ui, ctx, btn_rect, "Se connecter", can_connect) {
+                if win11_accent_btn_rect(ui, ctx, btn_rect, tr(en, "Se connecter", "Connect"), can_connect) {
                     launch_now = true;
                 }
             },
@@ -1654,7 +1646,7 @@ impl RdxApp {
         }
 
         ui.add_space(16.0);
-        section_label(ui, "Comportement");
+        section_label(ui, tr(en, "Comportement", "Behavior"));
 
         let mut fs_changed = false;
         settings_toggle_card(
@@ -1663,8 +1655,8 @@ impl RdxApp {
             &mut self.icons,
             "ctrl_fs_toggle",
             Lucide::Maximize2,
-            "Plein écran automatique",
-            "Ouvre la session en plein écran avec la barre supérieure RDP auto-masquée",
+            tr(en, "Plein écran automatique", "Auto fullscreen"),
+            tr(en, "Ouvre la session en plein écran avec la barre supérieure RDP auto-masquée", "Opens session in fullscreen with auto-hiding RDP top bar"),
             &mut self.start_fullscreen,
             &mut fs_changed,
         );
@@ -1683,15 +1675,15 @@ impl RdxApp {
             &mut self.icons,
             "ctrl_my_id",
             Lucide::Lock,
-            "Clé publique de ce PC",
+            tr(en, "Clé publique de ce PC", "This PC's public key"),
             &my_short,
             124.0,
             |ui, icons, r| {
                 let br = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
                 let (ic, lbl) = if copied {
-                    (Lucide::Check, "Copiée")
+                    (Lucide::Check, tr(en, "Copiée", "Copied"))
                 } else {
-                    (Lucide::Copy, "Copier ma clé")
+                    (Lucide::Copy, tr(en, "Copier ma clé", "Copy key"))
                 };
                 if win11_neutral_btn_rect(ui, ctx, icons, br, Some(ic), lbl) {
                     do_copy = true;
@@ -2158,8 +2150,8 @@ impl RdxApp {
             &mut self.icons,
             "disp_quality",
             Lucide::Signal,
-            "Qualité en mouvement",
-            "Repasse automatiquement en Sans Perte dès l'arrêt en mode Hybride",
+            tr(self.lang_en, "Qualité en mouvement", "Motion quality"),
+            tr(self.lang_en, "Repasse automatiquement en Sans Perte dès l'arrêt en mode Hybride", "Automatically refines to Lossless when still in Hybrid mode"),
             175.0,
             |ui, _icons, r| {
                 let sr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 11.0), Vec2::new(r.width(), 22.0));
@@ -2184,8 +2176,8 @@ impl RdxApp {
             &mut self.icons,
             "disp_fps",
             Lucide::Monitor,
-            "Fréquence d'images maximale",
-            "Cadence cible lors des déplacements de fenêtres et vidéos",
+            tr(self.lang_en, "Fréquence d'images maximale", "Maximum frame rate"),
+            tr(self.lang_en, "Cadence cible lors des déplacements de fenêtres et vidéos", "Target frame rate during window dragging and video"),
             175.0,
             |ui, icons, r| {
                 let dr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
@@ -2210,8 +2202,8 @@ impl RdxApp {
             &mut self.icons,
             "disp_scale",
             Lucide::Scaling,
-            "Mise à l'échelle sur l'écran local",
-            "Compatible formats paysage, portrait (9:16), ultrawide et 4K",
+            tr(self.lang_en, "Mise à l'échelle sur l'écran local", "Local display scaling"),
+            tr(self.lang_en, "Compatible formats paysage, portrait (9:16), ultrawide et 4K", "Supports landscape, portrait (9:16), ultrawide, and 4K"),
             175.0,
             |ui, icons, r| {
                 let dr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
@@ -2237,8 +2229,8 @@ impl RdxApp {
             &mut self.icons,
             "disp_remote_cursor",
             Lucide::Monitor,
-            "Repère du curseur distant",
-            "Affiche un point discret à la position exacte du curseur sur le poste distant",
+            tr(self.lang_en, "Repère du curseur distant", "Remote cursor dot"),
+            tr(self.lang_en, "Affiche un point discret à la position exacte du curseur sur le poste distant", "Shows a subtle dot at the exact remote cursor position"),
             &mut self.show_remote_cursor,
             &mut cur_ch,
         );
@@ -2248,6 +2240,72 @@ impl RdxApp {
     }
 
     fn page_clipboard_net(&mut self, ctx: &egui::Context, ui: &mut Ui) {
+        let en = self.lang_en;
+
+        section_label(ui, tr(en, "Général", "General"));
+
+        // Langue (FR / EN)
+        let mut new_en = self.lang_en;
+        settings_row(
+            ui,
+            ctx,
+            &mut self.icons,
+            "set_lang_row",
+            Lucide::SlidersHorizontal,
+            tr(en, "Langue de l'interface", "Interface language"),
+            tr(en, "S'applique immédiatement à l'interface et au menu du Tray", "Applies immediately to the UI and system tray menu"),
+            150.0,
+            |ui, icons, r| {
+                let dr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
+                let cur_lbl = if new_en { "English" } else { "Français" };
+                win11_dropdown_rect(ui, ctx, icons, "lang_dd", dr, cur_lbl, |ui| {
+                    if ui.selectable_label(!new_en, "Français").clicked() {
+                        new_en = false;
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                    if ui.selectable_label(new_en, "English").clicked() {
+                        new_en = true;
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                });
+            },
+        );
+        if new_en != self.lang_en {
+            self.lang_en = new_en;
+            self.persist_conf();
+        }
+
+        ui.add_space(3.0);
+
+        // Mode avancé (Service Windows + écrans virtuels)
+        let elevated = crate::update::is_elevated();
+        settings_row(
+            ui,
+            ctx,
+            &mut self.icons,
+            "set_adv_mode",
+            Lucide::ShieldCheck,
+            tr(en, "Mode avancé (poste distant, admin requis)", "Advanced mode (remote host, admin required)"),
+            tr(
+                en,
+                "Service Windows (écran verrouillé + UAC) et écrans virtuels calqués sur tes moniteurs locaux",
+                "Windows Service (lock screen + UAC) and virtual displays matching your local monitors",
+            ),
+            160.0,
+            |ui, icons, r| {
+                let br = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
+                let lbl = if elevated {
+                    tr(en, "Droits admin ✓", "Admin active ✓")
+                } else {
+                    tr(en, "Bientôt disponible", "Coming soon")
+                };
+                let _ = win11_neutral_btn_rect(ui, ctx, icons, br, None, lbl);
+            },
+        );
+
+        ui.add_space(16.0);
+        section_label(ui, tr(en, "Presse-papiers & Clavier", "Clipboard & Keyboard"));
+
         let mut clip_ch = false;
         settings_toggle_card(
             ui,
@@ -2255,8 +2313,12 @@ impl RdxApp {
             &mut self.icons,
             "net_clip_sync",
             Lucide::Clipboard,
-            "Presse-papiers bidirectionnel partagé",
-            "Synchronise le texte, les captures d'écran et les fichiers légers (≤ 10 Mo : .txt, .py, .bat…)",
+            tr(en, "Presse-papiers bidirectionnel partagé", "Shared bidirectional clipboard"),
+            tr(
+                en,
+                "Synchronise le texte, les captures d'écran et les fichiers légers (≤ 10 Mo : .txt, .py, .bat…)",
+                "Syncs text, screenshots, and small files (≤ 10 MB: .txt, .py, .bat…)",
+            ),
             &mut self.clipboard_sync,
             &mut clip_ch,
         );
@@ -2273,8 +2335,12 @@ impl RdxApp {
             &mut self.icons,
             "net_sys_keys",
             Lucide::Keyboard,
-            "Rediriger les raccourcis système Windows",
-            "Envoie Win, Alt+Tab, Ctrl+C/V, Win+Shift+S au distant (sinon saisie texte seule)",
+            tr(en, "Rediriger les raccourcis système Windows", "Redirect Windows system shortcuts"),
+            tr(
+                en,
+                "Envoie Win, Alt+Tab, Ctrl+C/V, Win+Shift+S au distant (sinon saisie texte seule)",
+                "Sends Win, Alt+Tab, Ctrl+C/V, Win+Shift+S to remote (otherwise plain typing only)",
+            ),
             &mut self.capture_sys_keys,
             &mut kb_ch,
         );
@@ -2283,7 +2349,7 @@ impl RdxApp {
         }
 
         ui.add_space(16.0);
-        section_label(ui, "Réseau & Identité");
+        section_label(ui, tr(en, "Réseau & Identité", "Network & Identity"));
 
         let mut reset_sig = false;
         settings_input_card(
@@ -2292,13 +2358,13 @@ impl RdxApp {
             &mut self.icons,
             "net_signal_srv",
             Lucide::Signal,
-            "Serveur de signalisation UDP (Hole Punching P2P)",
+            tr(en, "Serveur de signalisation UDP (Hole Punching P2P)", "UDP signaling server (P2P hole punching)"),
             None,
             &mut self.signal_input,
             DEFAULT_SIGNAL,
             true,
             Lucide::RefreshCw,
-            "Défaut",
+            tr(en, "Défaut", "Default"),
             || reset_sig = true,
         );
         if reset_sig {
@@ -2322,22 +2388,22 @@ impl RdxApp {
             &mut self.icons,
             "net_regen_key",
             Lucide::RefreshCw,
-            "Identité cryptographique X25519",
-            "Régénère une nouvelle paire de clés (nécessitera un nouvel appairage)",
+            tr(en, "Identité cryptographique X25519", "X25519 cryptographic identity"),
+            tr(en, "Régénère une nouvelle paire de clés (nécessitera un nouvel appairage)", "Generates a new keypair (requires re-pairing)"),
             if confirming { 188.0 } else { 118.0 },
             |ui, icons, r| {
                 if !confirming {
                     let br = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
-                    if win11_neutral_btn_rect(ui, ctx, icons, br, None, "Régénérer…") {
+                    if win11_neutral_btn_rect(ui, ctx, icons, br, None, tr(en, "Régénérer…", "Regenerate…")) {
                         click_regen = true;
                     }
                 } else {
                     let c1 = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(92.0, 30.0));
                     let c2 = Rect::from_min_size(Pos2::new(r.right() - 88.0, r.center().y - 15.0), Vec2::new(88.0, 30.0));
-                    if win11_accent_btn_rect(ui, ctx, c1, "Confirmer", true) {
+                    if win11_accent_btn_rect(ui, ctx, c1, tr(en, "Confirmer", "Confirm"), true) {
                         click_confirm = true;
                     }
-                    if win11_neutral_btn_rect(ui, ctx, icons, c2, None, "Annuler") {
+                    if win11_neutral_btn_rect(ui, ctx, icons, c2, None, tr(en, "Annuler", "Cancel")) {
                         click_cancel = true;
                     }
                 }

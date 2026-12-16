@@ -58,7 +58,7 @@ fn main() {
         .status()
     {
         if st.success() {
-            println!("cargo:rustc-link-arg-bin=rdx={}", obj_path.display());
+            println!("cargo:rustc-link-arg-bin=remdx={}", obj_path.display());
         }
     }
 }

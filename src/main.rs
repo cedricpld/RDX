@@ -23,7 +23,7 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
-const HELP: &str = "RDX v0.2 — Bureau distant P2P chiffré (Noise KK + TOTP + Hole Punching UDP)
+const HELP: &str = "RemDX v0.3 — Bureau distant P2P chiffré (Noise KK + TOTP + Hole Punching UDP)
 
 Usage :
   rdx                                  Lance l'interface graphique (mode par défaut)
@@ -101,7 +101,7 @@ fn run(args: &[String]) -> Result<()> {
             }
             ui::launch_gui(false, true)?
         }
-        ["version"] => println!("RDX v{}", update::VERSION),
+        ["version"] => println!("RemDX v{}", update::VERSION),
         ["install-service"] => {
             attach_parent_console();
             if !update::is_elevated() {

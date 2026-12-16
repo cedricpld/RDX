@@ -1,4 +1,18 @@
-# RDX v0.2 — Bureau distant P2P chiffré, sans droits admin
+<div align="center">
+  <img src="assets/icon.svg" alt="RemDX" width="84" height="84" />
+  <h1>RemDX</h1>
+  <p><strong>Bureau distant P2P chiffré, ultra-réactif et sans droits admin pour Windows 11</strong></p>
+  <p>
+    <img src="https://img.shields.io/badge/Windows-11-0078D4?logo=windows&logoColor=white" alt="Windows 11" />
+    <img src="https://img.shields.io/badge/Rust-P2P%20%2B%20DXGI-orange?logo=rust&logoColor=white" alt="Rust" />
+    <img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0" />
+    <a href="https://github.com/cedricpld/RDX/releases/latest">
+      <img src="https://img.shields.io/github/v/release/cedricpld/RDX?label=Release&color=4CC2FF" alt="Latest Release" />
+    </a>
+  </p>
+</div>
+
+---
 
 Voir [docs/CAHIER_DES_CHARGES.md](docs/CAHIER_DES_CHARGES.md).
 
@@ -30,3 +44,10 @@ Voir [docs/CAHIER_DES_CHARGES.md](docs/CAHIER_DES_CHARGES.md).
 
 ## Mise à jour du serveur de signalisation NAS
 Le conteneur `rdx-signal` ([src/bin/rdx-signal.rs](src/bin/rdx-signal.rs)) a été enrichi en **v2** (support multi-candidats LAN + STUN + Observé pour traverser le NAT même lorsque ton PC maison est derrière la même Freebox que ton NAS, tout en restant rétrocompatible v1). Pousse la branche `main` sur GitHub pour que GitHub Actions + Watchtower mettent automatiquement ton NAS à jour.
+
+## Code Signing Policy
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Build & signature** : les binaires officiels (`remdx.exe`) sont compilés et signés exclusivement via GitHub Actions à partir de ce dépôt.
+- **Périmètre** : aucun autre binaire compilé localement n'est signé.
+- **Équipe** : mainteneur unique (`cedricpld`).

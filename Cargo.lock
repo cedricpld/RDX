@@ -2002,27 +2002,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rdx"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "data-encoding",
- "eframe",
- "hex",
- "jpeg-encoder",
- "lz4_flex",
- "qrcode",
- "rand",
- "raw-window-handle",
- "rayon",
- "resvg",
- "snow",
- "totp-lite",
- "windows",
- "zune-jpeg",
-]
-
-[[package]]
 name = "redox_syscall"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2047,6 +2026,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "remdx"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "data-encoding",
+ "eframe",
+ "hex",
+ "jpeg-encoder",
+ "lz4_flex",
+ "qrcode",
+ "rand",
+ "raw-window-handle",
+ "rayon",
+ "resvg",
+ "snow",
+ "totp-lite",
+ "windows",
+ "zune-jpeg",
 ]
 
 [[package]]

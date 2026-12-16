@@ -1,8 +1,8 @@
 [package]
-name = "rdx"
+name = "remdx"
 version = "0.3.0"
 edition = "2021"
-default-run = "rdx"
+default-run = "remdx"
 
 [dependencies]
 anyhow = "1"
