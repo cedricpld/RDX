@@ -853,11 +853,11 @@ impl RdxApp {
                     // 2. Sécurité + Qualité réseau fusionnés sur une seule icône informative
                     let r_sig = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
                     let mode_str = if is_relay { "Relais chiffré E2EE" } else { "P2P Direct" };
-                    let (hook_ok, hook_hits, hook_swallowed) = viewer::hook_stats();
+                    let (hook_ok, hook_hits, hook_swallowed, hook_diag) = viewer::hook_stats();
                     let hook_str = if hook_ok {
-                        format!("Actif ({hook_swallowed}/{hook_hits} touches)")
+                        format!("Actif ({hook_swallowed}/{hook_hits} · d={hook_diag})")
                     } else {
-                        "Secours WndProc".to_string()
+                        format!("Secours WndProc (d={hook_diag})")
                     };
                     let sig_tip = format!(
                         "Chiffrement Noise_KK + 2FA vérifiée\n{mode_str} · {rtt} ms · {fps} FPS · {mbps:.1} Mbit/s\nHook clavier : {hook_str}"

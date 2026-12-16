@@ -70,6 +70,7 @@ static WIN_DOWN: AtomicBool = AtomicBool::new(false);
 static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HOOK_HITS: AtomicU32 = AtomicU32::new(0);
 static HOOK_SWALLOWED: AtomicU32 = AtomicU32::new(0);
+static HOOK_DIAG: AtomicU32 = AtomicU32::new(0);
 static HOOK_TID: AtomicU32 = AtomicU32::new(0);
 static KEY_SENDER: OnceLock<Mutex<Option<P2pSender>>> = OnceLock::new();
 static KEY_QUEUE: OnceLock<mpsc::SyncSender<KeyEvent>> = OnceLock::new();
@@ -116,11 +117,12 @@ pub fn cursor_screen_pos_px() -> Option<(i32, i32)> {
     }
 }
 
-pub fn hook_stats() -> (bool, u32, u32) {
+pub fn hook_stats() -> (bool, u32, u32, u32) {
     (
         HOOK_ACTIVE.load(Ordering::Relaxed),
         HOOK_HITS.load(Ordering::Relaxed),
         HOOK_SWALLOWED.load(Ordering::Relaxed),
+        HOOK_DIAG.load(Ordering::Relaxed),
     )
 }
 
@@ -413,44 +415,60 @@ fn dispatch_key_event(vk: u16, sc: u16, ext: bool, down: bool) -> bool {
 /// Intercepte `Alt+Tab`, `Win`, `Win+Shift+S`, `Ctrl+Shift+Échap`, etc. avant le Shell Windows 11.
 unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     HOOK_HITS.fetch_add(1, Ordering::Relaxed);
-    if code == HC_ACTION as i32 && SESSION_ACTIVE.load(Ordering::Relaxed) {
-        let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
-        // N'ignore QUE nos propres injections RDX (pas PowerToys/utilitaires clavier qui mettent LLKHF_INJECTED)
-        if k.dwExtraInfo != RDX_INJECTED_TAG {
-            let fg = GetForegroundWindow();
-            if !fg.0.is_null() {
-                let sub_hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
-                let mut fg_pid = 0u32;
-                GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-                let is_my_window = WINDOW_FOCUSED.load(Ordering::Relaxed)
-                    || FORCE_MINE.load(Ordering::Relaxed)
-                    || ALT_CHORD.load(Ordering::Relaxed)
-                    || (sub_hwnd != 0 && fg.0 as isize == sub_hwnd)
-                    || (fg_pid != 0 && fg_pid == MY_PID.load(Ordering::Relaxed));
-                if is_my_window {
-                    let up = (k.flags.0 & LLKHF_UP.0) != 0
-                        || wp.0 as u32 == WM_KEYUP
-                        || wp.0 as u32 == WM_SYSKEYUP;
-                    let ext = (k.flags.0 & LLKHF_EXTENDED.0) != 0;
-                    if (k.flags.0 & LLKHF_ALTDOWN.0) != 0 {
-                        ALT_DOWN.store(true, Ordering::Relaxed);
-                    }
-                    let vk = (k.vkCode & 0xFFFF) as u16;
-                    let sc = (k.scanCode & 0xFF) as u16;
+    if code != HC_ACTION as i32 {
+        HOOK_DIAG.store(1, Ordering::Relaxed);
+        return CallNextHookEx(None, code, wp, lp);
+    }
+    if !SESSION_ACTIVE.load(Ordering::Relaxed) {
+        HOOK_DIAG.store(2, Ordering::Relaxed);
+        return CallNextHookEx(None, code, wp, lp);
+    }
+    let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+    // N'ignore QUE nos propres injections RDX (pas PowerToys/utilitaires clavier qui mettent LLKHF_INJECTED)
+    if k.dwExtraInfo == RDX_INJECTED_TAG {
+        HOOK_DIAG.store(3, Ordering::Relaxed);
+        return CallNextHookEx(None, code, wp, lp);
+    }
 
-                    if dispatch_key_event(vk, sc, ext, !up) {
-                        // Une fois Alt avalé dans notre fenêtre, on garde la main jusqu'au relâchement d'Alt
-                        if vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0 {
-                            ALT_CHORD.store(!up, Ordering::Relaxed);
-                        }
-                        HOOK_SWALLOWED.fetch_add(1, Ordering::Relaxed);
-                        // LRESULT(1) empêche l'exécution locale (Win, Alt+Tab, Ctrl+Shift+Echap, etc.)
-                        return LRESULT(1);
-                    }
-                }
-            }
+    let mut is_my_window = WINDOW_FOCUSED.load(Ordering::Relaxed)
+        || FORCE_MINE.load(Ordering::Relaxed)
+        || ALT_CHORD.load(Ordering::Relaxed);
+    if !is_my_window {
+        let fg = GetForegroundWindow();
+        if !fg.0.is_null() {
+            let sub_hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
+            let mut fg_pid = 0u32;
+            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+            is_my_window = (sub_hwnd != 0 && fg.0 as isize == sub_hwnd)
+                || (fg_pid != 0 && fg_pid == MY_PID.load(Ordering::Relaxed));
         }
     }
+    if !is_my_window {
+        HOOK_DIAG.store(4, Ordering::Relaxed);
+        return CallNextHookEx(None, code, wp, lp);
+    }
+
+    let up = (k.flags.0 & LLKHF_UP.0) != 0
+        || wp.0 as u32 == WM_KEYUP
+        || wp.0 as u32 == WM_SYSKEYUP;
+    let ext = (k.flags.0 & LLKHF_EXTENDED.0) != 0;
+    if (k.flags.0 & LLKHF_ALTDOWN.0) != 0 {
+        ALT_DOWN.store(true, Ordering::Relaxed);
+    }
+    let vk = (k.vkCode & 0xFFFF) as u16;
+    let sc = (k.scanCode & 0xFF) as u16;
+
+    if dispatch_key_event(vk, sc, ext, !up) {
+        // Une fois Alt avalé dans notre fenêtre, on garde la main jusqu'au relâchement d'Alt
+        if vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0 {
+            ALT_CHORD.store(!up, Ordering::Relaxed);
+        }
+        HOOK_SWALLOWED.fetch_add(1, Ordering::Relaxed);
+        HOOK_DIAG.store(9, Ordering::Relaxed);
+        // LRESULT(1) empêche l'exécution locale (Win, Alt+Tab, Ctrl+Shift+Echap, etc.)
+        return LRESULT(1);
+    }
+    HOOK_DIAG.store(5, Ordering::Relaxed);
     CallNextHookEx(None, code, wp, lp)
 }
 
