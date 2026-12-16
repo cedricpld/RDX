@@ -15,6 +15,9 @@ mod ui;
 mod viewer;
 
 use anyhow::{bail, Result};
+use windows::core::w;
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -61,12 +64,42 @@ fn main() {
     }
 }
 
+fn acquire_single_instance() -> bool {
+    unsafe {
+        let Ok(h) = CreateMutexW(None, false, w!("Local\\RDX_SingleInstance_Mutex_v1")) else {
+            return true;
+        };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            tray::notify_existing_instance();
+            return false;
+        }
+        // Garde le handle vivant toute la durée du processus
+        std::mem::forget(h);
+        true
+    }
+}
+
 fn run(args: &[String]) -> Result<()> {
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     match a.as_slice() {
-        [] => ui::launch_gui(false, false)?,
-        ["--tray"] => ui::launch_gui(true, true)?,
-        ["--host-ui"] => ui::launch_gui(false, true)?,
+        [] => {
+            if !acquire_single_instance() {
+                return Ok(());
+            }
+            ui::launch_gui(false, false)?
+        }
+        ["--tray"] => {
+            if !acquire_single_instance() {
+                return Ok(());
+            }
+            ui::launch_gui(true, true)?
+        }
+        ["--host-ui"] => {
+            if !acquire_single_instance() {
+                return Ok(());
+            }
+            ui::launch_gui(false, true)?
+        }
         ["init"] => {
             let (_, _, pub_hex) = config::ensure_identity()?;
             println!("Clé publique de ce poste :\n{pub_hex}");

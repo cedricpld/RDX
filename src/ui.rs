@@ -123,6 +123,7 @@ pub struct RdxApp {
     bar_pinned: bool,
     bar_reveal_until: Instant,
     bar_x_offset: f32,
+    bar_drag_accum: Vec2,
     show_flyout_settings: bool,
     capture_sys_keys: bool,
     show_remote_cursor: bool,
@@ -332,6 +333,7 @@ impl RdxApp {
             bar_pinned: false,
             bar_reveal_until: Instant::now(),
             bar_x_offset: 0.0,
+            bar_drag_accum: Vec2::ZERO,
             show_flyout_settings: false,
             capture_sys_keys: cap_sys,
             show_remote_cursor: show_cursor,
@@ -677,35 +679,40 @@ impl RdxApp {
             self.uploaded_gen = gen_id;
         }
 
-        // Barre RDP Windows 11 : déclenchement uniquement collé au bord haut (y <= 1.5 px),
-        // apparition et disparition smooth, et glissement horizontal sur le bord haut en plein écran !
+        // Barre RDP Windows 11 :
+        // - Quand elle est CACHÉE, seul le contact strict avec le bord supérieur (y <= 1.0 px) la déclenche.
+        // - Quand elle est DÉJÀ VISIBLE, rester sur la barre la maintient ouverte, et elle se replie en douceur.
         let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
-        if let Some(pos) = pointer_pos {
-            if pos.y <= 1.5 {
-                self.bar_reveal_until = Instant::now() + Duration::from_millis(650);
-            }
-        }
+        let was_visible = self.bar_pinned || self.show_flyout_settings || Instant::now() < self.bar_reveal_until;
 
         let bar_w = 436.0_f32.min(screen_rect.width() - 24.0);
         let bar_h = 32.0_f32;
         let max_off = ((screen_rect.width() - bar_w) * 0.5 - 8.0).max(0.0);
         self.bar_x_offset = self.bar_x_offset.clamp(-max_off, max_off);
         let bar_x = (screen_rect.center().x - bar_w * 0.5 + self.bar_x_offset).round();
-        let bar_hover_zone = Rect::from_min_size(Pos2::new(bar_x - 4.0, 0.0), Vec2::new(bar_w + 8.0, bar_h + 4.0));
-        let flyout_zone = Rect::from_min_size(Pos2::new(bar_x, bar_h), Vec2::new(bar_w, 370.0));
+        let bar_hover_zone = Rect::from_min_size(Pos2::new(bar_x - 2.0, 0.0), Vec2::new(bar_w + 4.0, bar_h + 2.0));
+        let flyout_zone = Rect::from_min_size(Pos2::new(bar_x, bar_h), Vec2::new(bar_w, 380.0));
 
-        let hovering_bar = pointer_pos.map(|p| bar_hover_zone.contains(p)).unwrap_or(false);
+        if let Some(pos) = pointer_pos {
+            if pos.y <= 1.0 {
+                self.bar_reveal_until = Instant::now() + Duration::from_millis(550);
+            }
+        }
+
+        let hovering_bar = was_visible && pointer_pos.map(|p| bar_hover_zone.contains(p)).unwrap_or(false);
         let hovering_flyout = self.show_flyout_settings
             && pointer_pos.map(|p| flyout_zone.contains(p)).unwrap_or(false);
         let popup_open = ctx.memory(|m| m.any_popup_open());
 
         if hovering_bar || hovering_flyout || popup_open || self.show_flyout_settings {
-            self.bar_reveal_until = Instant::now() + Duration::from_millis(260);
+            self.bar_reveal_until = Instant::now() + Duration::from_millis(220);
         }
 
         let bar_visible = self.bar_pinned || self.show_flyout_settings || Instant::now() < self.bar_reveal_until;
-        let anim_t = ctx.animate_bool_with_time(Id::new("w11_rdp_bar_slide"), bar_visible, 0.17);
-        if (anim_t > 0.0 && anim_t < 1.0) || (!self.bar_pinned && !self.show_flyout_settings && Instant::now() < self.bar_reveal_until) {
+        let anim_t = ctx.animate_bool_with_time(Id::new("w11_rdp_bar_slide"), bar_visible, 0.18);
+        if (anim_t > 0.0 && anim_t < 1.0)
+            || (!self.bar_pinned && !self.show_flyout_settings && Instant::now() < self.bar_reveal_until)
+        {
             ctx.request_repaint();
         }
 
@@ -887,17 +894,38 @@ impl RdxApp {
                     lx += 34.0;
 
                     // Zone centrale strictement entre les boutons gauche et droite :
-                    // - En plein écran : glisser déplace LA BARRE horizontalement le long du bord haut (sans quitter le plein écran !)
-                    // - En mode fenêtré : glisser (> 4 px) déplace la fenêtre proprement !
+                    // - Glisser horizontalement déplace la barre le long du bord haut sans quitter le plein écran.
+                    // - Tirer vers le bas (>= 36 px) en plein écran restaure la fenêtre pile sous le curseur et la déplace !
                     let drag_rect = Rect::from_min_max(
                         Pos2::new(lx + 4.0, rect.top()),
                         Pos2::new(rect.right() - 114.0, rect.bottom()),
                     );
                     let drag_resp = ui.interact(drag_rect, Id::new("rdp_bar_drag"), Sense::drag());
+                    if drag_resp.drag_started() {
+                        self.bar_drag_accum = Vec2::ZERO;
+                    }
                     if drag_resp.dragged() {
+                        let d = drag_resp.drag_delta();
+                        self.bar_drag_accum += d;
                         if self.is_fullscreen {
-                            self.bar_x_offset += drag_resp.drag_delta().x;
-                        } else if drag_resp.drag_delta().length() > 3.0 {
+                            if self.bar_drag_accum.y >= 36.0 {
+                                // Décroche la fenêtre du plein écran exactement sous le curseur courant !
+                                let win_w = 1280.0_f32;
+                                let win_h = 760.0_f32;
+                                let outer_origin = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min).unwrap_or(Pos2::ZERO));
+                                let cur = pointer_pos.unwrap_or(drag_rect.center());
+                                let new_x = (outer_origin.x + cur.x - win_w * 0.5).max(0.0);
+                                let new_y = (outer_origin.y + cur.y - 18.0).max(0.0);
+                                self.bar_x_offset = 0.0;
+                                self.bar_drag_accum = Vec2::ZERO;
+                                self.set_fullscreen_mode(ctx, false);
+                                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(win_w, win_h)));
+                                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(new_x, new_y)));
+                                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                            } else {
+                                self.bar_x_offset += d.x;
+                            }
+                        } else if self.bar_drag_accum.length() > 4.0 {
                             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                         }
                     }

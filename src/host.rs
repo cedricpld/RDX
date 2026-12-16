@@ -502,7 +502,7 @@ fn inject_input(m: &[u8], desk: RECT) -> Result<()> {
                         wScan: sc,
                         dwFlags: flags,
                         time: 0,
-                        dwExtraInfo: 0,
+                        dwExtraInfo: 0x5244_5831, // tag "RDX1" pour éviter toute boucle en test local
                     },
                 },
             });

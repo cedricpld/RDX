@@ -12,6 +12,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_TRAY: u32 = WM_USER + 42;
+pub const WM_SHOW_EXISTING: u32 = WM_USER + 43;
 const ID_OPEN: usize = 1001;
 const ID_TOGGLE_HOST: usize = 1002;
 const ID_COPY_KEY: usize = 1003;
@@ -147,8 +148,24 @@ pub fn spawn_tray() -> TrayGuard {
     TrayGuard { tray_hwnd }
 }
 
+/// Réveille l'instance déjà active (fenêtrée ou dans le Tray) si elle existe.
+pub fn notify_existing_instance() {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("RDXTrayHiddenClass"), PCWSTR::null()) {
+            if !hwnd.0.is_null() {
+                let _ = PostMessageW(hwnd, WM_SHOW_EXISTING, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
 unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_SHOW_EXISTING => {
+            PENDING_ACTION.store(TrayAction::Restore as u8, Ordering::Relaxed);
+            restore_main_window();
+            LRESULT(0)
+        }
         WM_TRAY => {
             let ev = (lp.0 & 0xFFFF) as u32;
             if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {

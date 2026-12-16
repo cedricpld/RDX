@@ -81,6 +81,39 @@ extern "system" {
 }
 
 const GWLP_WNDPROC_IDX: i32 = -4;
+const RDX_INJECTED_TAG: usize = 0x5244_5831;
+
+#[repr(C)]
+struct RawInputDevice {
+    usage_page: u16,
+    usage: u16,
+    flags: u32,
+    hwnd_target: *mut core::ffi::c_void,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn RegisterRawInputDevices(pRawInputDevices: *const RawInputDevice, uiNumDevices: u32, cbSize: u32) -> i32;
+}
+
+/// Demande au noyau Windows de désactiver les touches système locales (touche Windows) sur notre fenêtre.
+fn set_raw_nohotkeys(enable: bool) {
+    let hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
+    if hwnd == 0 {
+        return;
+    }
+    const RIDEV_NOHOTKEYS: u32 = 0x0000_0200;
+    const RIDEV_REMOVE: u32 = 0x0000_0001;
+    let rid = RawInputDevice {
+        usage_page: 0x01, // Generic Desktop Controls
+        usage: 0x06,      // Keyboard
+        flags: if enable { RIDEV_NOHOTKEYS } else { RIDEV_REMOVE },
+        hwnd_target: if enable { hwnd as *mut _ } else { std::ptr::null_mut() },
+    };
+    unsafe {
+        let _ = RegisterRawInputDevices(&rid, 1, std::mem::size_of::<RawInputDevice>() as u32);
+    }
+}
 
 /// Démarre un thread Win32 dédié UNIQUEMENT au hook clavier bas niveau (`GetMessageW` pur).
 /// Indispensable sous Windows 11 : un hook installé sur le thread OpenGL est tué par le noyau
@@ -151,6 +184,7 @@ pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender
     *slot.lock().unwrap() = sender;
     CAPTURE_SYS_KEYS.store(capture_sys_keys, Ordering::Relaxed);
     SESSION_ACTIVE.store(session_active, Ordering::Relaxed);
+    set_raw_nohotkeys(session_active && capture_sys_keys);
     if !session_active {
         CTRL_DOWN.store(false, Ordering::Relaxed);
         ALT_DOWN.store(false, Ordering::Relaxed);
@@ -229,8 +263,8 @@ fn dispatch_key_event(vk: u16, sc: u16, ext: bool, down: bool) -> bool {
 unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && SESSION_ACTIVE.load(Ordering::Relaxed) {
         let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
-        let injected = (k.flags.0 & LLKHF_INJECTED.0) != 0;
-        if !injected {
+        // N'ignore QUE nos propres injections RDX (pas PowerToys/utilitaires clavier qui mettent LLKHF_INJECTED)
+        if k.dwExtraInfo != RDX_INJECTED_TAG {
             let fg = GetForegroundWindow();
             if !fg.0.is_null() {
                 let mut fg_pid = 0u32;
