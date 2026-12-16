@@ -148,7 +148,7 @@ pub fn launch_gui(start_in_tray: bool, auto_host: bool) -> anyhow::Result<()> {
     let tray_guard = tray::spawn_tray();
 
     let viewport = egui::ViewportBuilder::default()
-        .with_title(format!("RemDX {}", crate::update::VERSION))
+        .with_title("RemDX")
         .with_inner_size([790.0, 530.0])
         .with_min_inner_size([660.0, 450.0])
         .with_icon(Arc::new(icon::window_icon()));
@@ -1241,7 +1241,7 @@ impl RdxApp {
                 let items = [
                     (NavPage::Control, Lucide::ArrowUpRight, tr(en, "Contrôler", "Control")),
                     (NavPage::Host, Lucide::Monitor, tr(en, "Ce poste", "This PC")),
-                    (NavPage::Display, Lucide::SlidersHorizontal, tr(en, "Image & Couleur", "Display & Color")),
+                    (NavPage::Display, Lucide::Layers, tr(en, "Image & Couleur", "Display & Color")),
                     (NavPage::ClipboardNet, Lucide::SlidersHorizontal, tr(en, "Paramètres", "Settings")),
                 ];
 
@@ -1323,16 +1323,32 @@ impl RdxApp {
                                         }
                                     }
                                     crate::update::UpdState::Checking => {
-                                        ui.label(RichText::new("…").size(11.0).color(W_SUBTEXT));
+                                        let (br, r) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                                        let tex = self.icons.get(ctx, Lucide::RefreshCw);
+                                        ui.painter().image(
+                                            tex.id(),
+                                            Rect::from_center_size(br.center(), Vec2::splat(13.0)),
+                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                            W_ACCENT,
+                                        );
+                                        r.on_hover_text(tr(en, "Vérification en cours…", "Checking for updates…"));
                                     }
                                     crate::update::UpdState::Installing => {
                                         ui.label(RichText::new(tr(en, "MAJ…", "Updating…")).size(10.5).color(W_ACCENT));
                                     }
                                     crate::update::UpdState::UpToDate => {
-                                        let r = ui
-                                            .add(egui::Button::new(RichText::new("✓").size(10.5).color(W_OK)).min_size(Vec2::new(22.0, 20.0)))
-                                            .on_hover_text(tr(en, "À jour — cliquer pour revérifier", "Up to date — click to recheck"));
-                                        if r.clicked() {
+                                        let (br, r) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                                        if r.hovered() {
+                                            ui.painter().rect_filled(br, Rounding::same(4.0), W_CARD_HOVER);
+                                        }
+                                        let tex = self.icons.get(ctx, Lucide::Check);
+                                        ui.painter().image(
+                                            tex.id(),
+                                            Rect::from_center_size(br.center(), Vec2::splat(13.0)),
+                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                            W_OK,
+                                        );
+                                        if r.on_hover_text(tr(en, "À jour — cliquer pour revérifier", "Up to date — click to recheck")).clicked() {
                                             crate::update::check_now(ctx.clone());
                                         }
                                     }
@@ -1345,10 +1361,18 @@ impl RdxApp {
                                         }
                                     }
                                     crate::update::UpdState::Idle => {
-                                        let r = ui
-                                            .add(egui::Button::new(RichText::new("↻").size(11.0).color(W_SUBTEXT)).min_size(Vec2::new(22.0, 20.0)))
-                                            .on_hover_text(tr(en, "Vérifier les mises à jour", "Check for updates"));
-                                        if r.clicked() {
+                                        let (br, r) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                                        if r.hovered() {
+                                            ui.painter().rect_filled(br, Rounding::same(4.0), W_CARD_HOVER);
+                                        }
+                                        let tex = self.icons.get(ctx, Lucide::RefreshCw);
+                                        ui.painter().image(
+                                            tex.id(),
+                                            Rect::from_center_size(br.center(), Vec2::splat(13.0)),
+                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                            W_SUBTEXT,
+                                        );
+                                        if r.on_hover_text(tr(en, "Vérifier les mises à jour", "Check for updates")).clicked() {
                                             crate::update::check_now(ctx.clone());
                                         }
                                     }
@@ -1411,6 +1435,9 @@ impl RdxApp {
                         ui.set_max_width(content_w);
                         if slide_px > 0.2 {
                             ui.add_space(slide_px);
+                        }
+                        if ease < 0.999 {
+                            ui.multiply_opacity(ease);
                         }
                         match self.page {
                             NavPage::Control => self.page_control(ctx, ui),
@@ -2125,7 +2152,7 @@ impl RdxApp {
             &mut self.icons,
             "disp_depth",
             Lucide::Layers,
-            "Profondeur de couleur",
+            tr(self.lang_en, "Profondeur de couleur", "Color depth"),
             self.qparams.depth.label(),
             175.0,
             |ui, icons, r| {
