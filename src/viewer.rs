@@ -81,6 +81,8 @@ const WM_RDX_UNHOOK: u32 = WM_APP + 12;
 const WM_RDX_GRAB_ON: u32 = WM_APP + 13;
 const WM_RDX_GRAB_OFF: u32 = WM_APP + 14;
 static GRAB_STATE: AtomicBool = AtomicBool::new(false);
+static FORCE_MINE: AtomicBool = AtomicBool::new(false);
+static ALT_CHORD: AtomicBool = AtomicBool::new(false);
 
 /// Appelé à chaque frame : quand la session a le focus, réserve `Alt+Tab` / `Alt+Shift+Tab` / `Alt+Échap`
 /// via `RegisterHotKey` (filet de sécurité noyau indépendant du hook bas niveau). Libéré dès la perte de focus.
@@ -337,6 +339,7 @@ pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender
     } else {
         post_hook_cmd(WM_RDX_UNHOOK);
         GRAB_STATE.store(false, Ordering::Relaxed);
+        ALT_CHORD.store(false, Ordering::Relaxed);
         CTRL_DOWN.store(false, Ordering::Relaxed);
         ALT_DOWN.store(false, Ordering::Relaxed);
         WIN_DOWN.store(false, Ordering::Relaxed);
@@ -415,7 +418,9 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
                 let sub_hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
                 let mut fg_pid = 0u32;
                 GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-                let is_my_window = (sub_hwnd != 0 && fg.0 as isize == sub_hwnd)
+                let is_my_window = FORCE_MINE.load(Ordering::Relaxed)
+                    || ALT_CHORD.load(Ordering::Relaxed)
+                    || (sub_hwnd != 0 && fg.0 as isize == sub_hwnd)
                     || (fg_pid != 0 && fg_pid == MY_PID.load(Ordering::Relaxed));
                 if is_my_window {
                     let up = (k.flags.0 & LLKHF_UP.0) != 0
@@ -429,6 +434,10 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
                     let sc = (k.scanCode & 0xFF) as u16;
 
                     if dispatch_key_event(vk, sc, ext, !up) {
+                        // Une fois Alt avalé dans notre fenêtre, on garde la main jusqu'au relâchement d'Alt
+                        if vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0 {
+                            ALT_CHORD.store(!up, Ordering::Relaxed);
+                        }
                         HOOK_SWALLOWED.fetch_add(1, Ordering::Relaxed);
                         // LRESULT(1) empêche l'exécution locale (Win, Alt+Tab, Ctrl+Shift+Echap, etc.)
                         return LRESULT(1);
@@ -675,6 +684,30 @@ fn send_combo(sender: &P2pSender, keys: &[(u16, u16, bool)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alt_tab_is_swallowed() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        start_keyboard_subsystem();
+        std::thread::sleep(Duration::from_millis(80));
+        FORCE_MINE.store(true, Ordering::Relaxed);
+        set_session_keyboard(true, true, None);
+        std::thread::sleep(Duration::from_millis(150));
+        let before = HOOK_SWALLOWED.load(Ordering::Relaxed);
+        let k = |vk: u16, sc: u16, up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: sc, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 } },
+        };
+        unsafe {
+            SendInput(&[k(0xA4, 0x38, false), k(0x09, 0x0F, false), k(0x09, 0x0F, true), k(0xA4, 0x38, true)], std::mem::size_of::<INPUT>() as i32);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let sw = HOOK_SWALLOWED.load(Ordering::Relaxed) - before;
+        set_session_keyboard(false, true, None);
+        FORCE_MINE.store(false, Ordering::Relaxed);
+        println!("Alt+Tab swallowed events: {sw}/4");
+        assert_eq!(sw, 4);
+    }
 
     #[test]
     fn wh_keyboard_ll_installs_ok() {

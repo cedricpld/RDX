@@ -147,7 +147,7 @@ pub fn launch_gui(start_in_tray: bool, auto_host: bool) -> anyhow::Result<()> {
     let tray_guard = tray::spawn_tray();
 
     let viewport = egui::ViewportBuilder::default()
-        .with_title("RDX")
+        .with_title(format!("RDX {}", crate::update::VERSION))
         .with_inner_size([790.0, 530.0])
         .with_min_inner_size([660.0, 450.0])
         .with_icon(Arc::new(icon::window_icon()));
@@ -1280,11 +1280,18 @@ impl RdxApp {
                 // Pied du rail : version, mise à jour, mode avancé
                 {
                     let upd = crate::update::STATE.lock().map(|s| s.clone()).unwrap_or_default();
-                    let foot_h = 96.0;
-                    let avail = ui.available_height();
-                    if avail > foot_h {
-                        ui.add_space(avail - foot_h);
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.label(RichText::new(format!("RDX v{}", crate::update::VERSION)).size(11.0).color(W_SUBTEXT));
+                    if crate::update::is_elevated() {
+                        ui.label(RichText::new("Mode avancé : droits admin ✓").size(11.5).color(W_SUBTEXT));
+                    } else if ui
+                        .add(egui::Button::new(RichText::new("Activer le mode avancé…").size(11.5).color(W_SUBTEXT)).frame(false))
+                        .on_hover_text("Poste distant uniquement (admin requis) :\n• Connexion même si le PC est verrouillé\n• Écrans virtuels calqués sur les moniteurs du PC local")
+                        .clicked()
+                    {
+                        crate::update::request_advanced_install();
                     }
+                    ui.add_space(4.0);
                     match upd {
                         crate::update::UpdState::Available(rel) => {
                             if ui
@@ -1305,17 +1312,7 @@ impl RdxApp {
                         }
                         crate::update::UpdState::Idle => {}
                     }
-                    ui.add_space(4.0);
-                    if crate::update::is_elevated() {
-                        ui.label(RichText::new("Mode avancé : droits admin ✓").size(11.5).color(W_SUBTEXT));
-                    } else if ui
-                        .add(egui::Button::new(RichText::new("Activer le mode avancé…").size(11.5).color(W_SUBTEXT)).frame(false))
-                        .on_hover_text("Poste distant uniquement (admin requis) :\n• Connexion même si le PC est verrouillé\n• Écrans virtuels calqués sur les moniteurs du PC local")
-                        .clicked()
-                    {
-                        crate::update::request_advanced_install();
-                    }
-                    ui.label(RichText::new(format!("RDX v{}", crate::update::VERSION)).size(11.0).color(W_SUBTEXT));
+                    });
                 }
 
                 // Barre verticale cyan Windows 11 (#4CC2FF) qui glisse fluidement entre les sections !
