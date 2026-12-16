@@ -61,6 +61,8 @@ static CAPTURE_SYS_KEYS: AtomicBool = AtomicBool::new(true);
 static TOGGLE_FS_REQ: AtomicBool = AtomicBool::new(false);
 static CTRL_DOWN: AtomicBool = AtomicBool::new(false);
 static ALT_DOWN: AtomicBool = AtomicBool::new(false);
+static WIN_DOWN: AtomicBool = AtomicBool::new(false);
+static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static KEY_SENDER: OnceLock<Mutex<Option<P2pSender>>> = OnceLock::new();
 static HOOK_THREAD_STARTED: AtomicBool = AtomicBool::new(false);
 static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -90,9 +92,15 @@ pub fn start_keyboard_subsystem() {
         std::thread::Builder::new()
             .name("rdx-kb-hook".into())
             .spawn(move || unsafe {
-                let hmod = GetModuleHandleW(None).unwrap_or_default();
-                let _hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), hmod, 0);
+                // Force la création de la file de messages Win32 avant SetWindowsHookExW
                 let mut msg = MSG::default();
+                let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+                let hmod = GetModuleHandleW(None).unwrap_or_default();
+                let res = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), hmod, 0)
+                    .or_else(|_| SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), None, 0));
+                if res.is_ok() {
+                    HOOK_ACTIVE.store(true, Ordering::Relaxed);
+                }
                 while GetMessageW(&mut msg, None, 0, 0).into() {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -146,7 +154,26 @@ pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender
     if !session_active {
         CTRL_DOWN.store(false, Ordering::Relaxed);
         ALT_DOWN.store(false, Ordering::Relaxed);
+        WIN_DOWN.store(false, Ordering::Relaxed);
     }
+}
+
+pub fn is_ll_hook_active() -> bool {
+    HOOK_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Indique si cette touche fait partie d'un raccourci système Windows (qui doit rester local
+/// quand `CAPTURE_SYS_KEYS == false`, et partir exclusivement au distant quand `CAPTURE_SYS_KEYS == true`).
+fn is_system_shortcut(vk: u16) -> bool {
+    let is_win_key = vk == VK_LWIN.0 || vk == VK_RWIN.0;
+    let win_held = WIN_DOWN.load(Ordering::Relaxed);
+    let alt_held = ALT_DOWN.load(Ordering::Relaxed);
+    let ctrl_held = CTRL_DOWN.load(Ordering::Relaxed);
+    // Win, Win+*, Alt+Tab, Alt+Espace, Alt+F4, Ctrl+Shift+Echap, Ctrl+C/V/X/etc.
+    is_win_key
+        || win_held
+        || (alt_held && (vk == VK_TAB.0 || vk == 0x20 || vk == 0x73 || vk == 0x1B))
+        || (ctrl_held && vk != VK_LCONTROL.0 && vk != VK_RCONTROL.0 && vk != VK_CONTROL.0)
 }
 
 pub fn take_fullscreen_hotkey() -> bool {
@@ -160,6 +187,9 @@ fn dispatch_key_event(vk: u16, sc: u16, ext: bool, down: bool) -> bool {
     if [VK_MENU.0, VK_LMENU.0, VK_RMENU.0].contains(&vk) {
         ALT_DOWN.store(down, Ordering::Relaxed);
     }
+    if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
+        WIN_DOWN.store(down, Ordering::Relaxed);
+    }
 
     let is_fs_combo = (vk == VK_CANCEL.0 || vk == VK_PAUSE.0 || vk == VK_HOME.0 || vk == VK_F11.0)
         && CTRL_DOWN.load(Ordering::Relaxed)
@@ -169,6 +199,13 @@ fn dispatch_key_event(vk: u16, sc: u16, ext: bool, down: bool) -> bool {
             TOGGLE_FS_REQ.store(true, Ordering::Relaxed);
         }
         return true; // consommé localement pour basculer le plein écran
+    }
+
+    // Quand la capture des raccourcis système est DÉSACTIVÉE :
+    // seule la saisie simple (texte, espace, flèches…) part au distant ;
+    // les raccourcis système restent 100 % sur le PC local et ne sont JAMAIS envoyés au distant.
+    if !CAPTURE_SYS_KEYS.load(Ordering::Relaxed) && is_system_shortcut(vk) {
+        return false;
     }
 
     if let Some(slot) = KEY_SENDER.get() {
@@ -188,7 +225,7 @@ fn dispatch_key_event(vk: u16, sc: u16, ext: bool, down: bool) -> bool {
     false
 }
 
-/// Couche 1 : Hook clavier bas niveau sur thread dédié (intercepte aussi `Alt+Tab` et `Win`).
+/// Couche 1 : Hook clavier bas niveau sur thread dédié (intercepte aussi `Alt+Tab`, `Win`, `Win+Shift+S`, etc.).
 unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && SESSION_ACTIVE.load(Ordering::Relaxed) {
         let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
@@ -204,16 +241,8 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
                     let vk = (k.vkCode & 0xFFFF) as u16;
                     let sc = (k.scanCode & 0xFF) as u16;
 
-                    if !CAPTURE_SYS_KEYS.load(Ordering::Relaxed) {
-                        let is_win = vk == VK_LWIN.0 || vk == VK_RWIN.0;
-                        let is_alt_tab = vk == VK_TAB.0 && ALT_DOWN.load(Ordering::Relaxed);
-                        if is_win || is_alt_tab {
-                            return CallNextHookEx(None, code, wp, lp);
-                        }
-                    }
-
                     if dispatch_key_event(vk, sc, ext, !up) {
-                        // LRESULT(1) bloque la génération de WM_KEYDOWN local ET empêche Alt+Tab/Win local !
+                        // LRESULT(1) empêche l'exécution locale (Win, Alt+Tab, Ctrl+Shift+Echap, etc.)
                         return LRESULT(1);
                     }
                 }
@@ -223,8 +252,10 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
     CallNextHookEx(None, code, wp, lp)
 }
 
-/// Couche 2 (Secours anti-cheat) : si `WH_KEYBOARD_LL` n'a pas avalé la touche, `WndProc` reçoit
-/// `WM_KEYDOWN` / `WM_KEYUP` / `WM_SYSKEYDOWN` / `WM_SYSKEYUP` et la transmet immédiatement !
+/// Couche 2 (Secours si `WH_KEYBOARD_LL` est bloqué par un antivirus/anti-cheat) :
+/// Si `WH_KEYBOARD_LL` a avalé la touche, ce handler n'est pas appelé.
+/// Si `CAPTURE_SYS_KEYS == false`, `dispatch_key_event` renvoie `false` pour les touches système
+/// afin qu'elles restent purement locales et ne partent jamais en double !
 unsafe extern "system" fn subclass_wnd_proc(
     hwnd: *mut core::ffi::c_void,
     msg: u32,

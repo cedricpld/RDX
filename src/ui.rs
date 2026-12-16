@@ -122,6 +122,7 @@ pub struct RdxApp {
     suppress_max_to_fs_until: Instant,
     bar_pinned: bool,
     bar_reveal_until: Instant,
+    bar_x_offset: f32,
     show_flyout_settings: bool,
     capture_sys_keys: bool,
     show_remote_cursor: bool,
@@ -272,6 +273,8 @@ impl RdxApp {
         let default_mon = conf.get("default_monitor").and_then(|s| s.parse().ok()).unwrap_or(0);
         let start_fs = conf.get("start_fullscreen").map(|v| v != "0").unwrap_or(true);
         let clip_sync = conf.get("clipboard_sync").map(|v| v != "0").unwrap_or(true);
+        let show_cursor = conf.get("show_remote_cursor").map(|v| v == "1").unwrap_or(false);
+        let cap_sys = conf.get("capture_sys_keys").map(|v| v != "0").unwrap_or(true);
         let local_monitors = list_monitors().unwrap_or_default();
         let initial_page = if remote_key.is_empty() && !authorized_peers.is_empty() {
             NavPage::Host
@@ -328,9 +331,10 @@ impl RdxApp {
             suppress_max_to_fs_until: Instant::now(),
             bar_pinned: false,
             bar_reveal_until: Instant::now(),
+            bar_x_offset: 0.0,
             show_flyout_settings: false,
-            capture_sys_keys: true,
-            show_remote_cursor: true,
+            capture_sys_keys: cap_sys,
+            show_remote_cursor: show_cursor,
             last_sent_mouse: (u16::MAX, u16::MAX),
             last_mouse_send_at: Instant::now(),
             pan_norm: Vec2::splat(0.5),
@@ -363,6 +367,8 @@ impl RdxApp {
         self.conf.insert("default_monitor".into(), self.default_monitor.to_string());
         self.conf.insert("start_fullscreen".into(), if self.start_fullscreen { "1" } else { "0" }.into());
         self.conf.insert("clipboard_sync".into(), if self.clipboard_sync { "1" } else { "0" }.into());
+        self.conf.insert("show_remote_cursor".into(), if self.show_remote_cursor { "1" } else { "0" }.into());
+        self.conf.insert("capture_sys_keys".into(), if self.capture_sys_keys { "1" } else { "0" }.into());
         let _ = config::save(&self.conf);
     }
 
@@ -671,19 +677,22 @@ impl RdxApp {
             self.uploaded_gen = gen_id;
         }
 
-        // Barre RDP Windows 11 : 460 px × 32 px centrée au sommet (exactement comme Image 4)
+        // Barre RDP Windows 11 : déclenchement uniquement collé au bord haut (y <= 1.5 px),
+        // apparition et disparition smooth, et glissement horizontal sur le bord haut en plein écran !
         let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
         if let Some(pos) = pointer_pos {
-            if pos.y <= 5.0 {
-                self.bar_reveal_until = Instant::now() + Duration::from_millis(1200);
+            if pos.y <= 1.5 {
+                self.bar_reveal_until = Instant::now() + Duration::from_millis(650);
             }
         }
 
-        let bar_w = 468.0_f32.min(screen_rect.width() - 24.0);
+        let bar_w = 436.0_f32.min(screen_rect.width() - 24.0);
         let bar_h = 32.0_f32;
-        let bar_x = (screen_rect.center().x - bar_w * 0.5).round();
-        let bar_hover_zone = Rect::from_min_size(Pos2::new(bar_x - 8.0, 0.0), Vec2::new(bar_w + 16.0, bar_h + 8.0));
-        let flyout_zone = Rect::from_min_size(Pos2::new(bar_x, bar_h), Vec2::new(bar_w, 340.0));
+        let max_off = ((screen_rect.width() - bar_w) * 0.5 - 8.0).max(0.0);
+        self.bar_x_offset = self.bar_x_offset.clamp(-max_off, max_off);
+        let bar_x = (screen_rect.center().x - bar_w * 0.5 + self.bar_x_offset).round();
+        let bar_hover_zone = Rect::from_min_size(Pos2::new(bar_x - 4.0, 0.0), Vec2::new(bar_w + 8.0, bar_h + 4.0));
+        let flyout_zone = Rect::from_min_size(Pos2::new(bar_x, bar_h), Vec2::new(bar_w, 370.0));
 
         let hovering_bar = pointer_pos.map(|p| bar_hover_zone.contains(p)).unwrap_or(false);
         let hovering_flyout = self.show_flyout_settings
@@ -691,11 +700,14 @@ impl RdxApp {
         let popup_open = ctx.memory(|m| m.any_popup_open());
 
         if hovering_bar || hovering_flyout || popup_open || self.show_flyout_settings {
-            self.bar_reveal_until = Instant::now() + Duration::from_millis(750);
+            self.bar_reveal_until = Instant::now() + Duration::from_millis(260);
         }
 
         let bar_visible = self.bar_pinned || self.show_flyout_settings || Instant::now() < self.bar_reveal_until;
-        let anim_t = ctx.animate_bool_with_time(Id::new("w11_rdp_bar_slide"), bar_visible, 0.14);
+        let anim_t = ctx.animate_bool_with_time(Id::new("w11_rdp_bar_slide"), bar_visible, 0.17);
+        if (anim_t > 0.0 && anim_t < 1.0) || (!self.bar_pinned && !self.show_flyout_settings && Instant::now() < self.bar_reveal_until) {
+            ctx.request_repaint();
+        }
 
         // Affichage du bureau distant
         egui::CentralPanel::default()
@@ -805,34 +817,11 @@ impl RdxApp {
                         (String::new(), 0, 0, 0.0, false, Vec::new())
                     };
 
-                    // Zone centrale glissable (drag & drop de la fenêtre depuis la barre plein écran !)
-                    let drag_rect = Rect::from_min_max(
-                        Pos2::new(rect.left() + 148.0, rect.top()),
-                        Pos2::new(rect.right() - 114.0, rect.bottom()),
-                    );
-                    let drag_resp = ui.interact(drag_rect, Id::new("rdp_bar_drag"), Sense::drag());
-                    if drag_resp.drag_started() {
-                        if self.is_fullscreen {
-                            self.set_fullscreen_mode(ctx, false);
-                        }
-                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                    }
-
-                    // Nom du poste distant parfaitement centré (comme "m-wks-386" sur l'Image 4)
-                    p.text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        &hostname,
-                        FontId::proportional(12.5),
-                        Color32::from_rgb(238, 238, 238),
-                    );
-
-                    // Groupe gauche : [Pin] [Cadenas] [Signal] [Écran] [Réglages] — symétrique au bouton X à droite
+                    // Groupe gauche : [Pin] [Sécurité+Signal fusionnés] [Écran?] [Réglages]
                     let btn_sz = Vec2::new(34.0, bar_h - 2.0);
                     let mut lx = rect.left() + 1.0;
-                    let cy = rect.center().y;
 
-                    // 1. Épingle (Pin) — épouse exactement le coin arrondi bas-gauche de la barre !
+                    // 1. Épingle (Pin) — épouse exactement le coin arrondi bas-gauche de la barre
                     let r_pin = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
                     if rdp_bar_icon_slot(
                         ui,
@@ -849,29 +838,17 @@ impl RdxApp {
                     }
                     lx += 34.0;
 
-                    // 2. Cadenas sécurité
-                    let r_lock = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
-                    let _ = rdp_bar_icon_slot(
-                        ui,
-                        ctx,
-                        &mut self.icons,
-                        r_lock,
-                        Lucide::Lock,
-                        false,
-                        false,
-                        false,
-                        "Connexion chiffrée de bout en bout (Noise_KK X25519 + 2FA TOTP)",
-                    );
-                    lx += 34.0;
-
-                    // 3. Barres de qualité réseau
+                    // 2. Sécurité + Qualité réseau fusionnés sur une seule icône informative
                     let r_sig = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
-                    let mode_str = if is_relay { "Relais chiffré" } else { "P2P Direct" };
-                    let sig_tip = format!("{mode_str}  ·  Latence {rtt} ms  ·  {fps} FPS  ·  {mbps:.1} Mbit/s");
+                    let mode_str = if is_relay { "Relais chiffré E2EE" } else { "P2P Direct" };
+                    let hook_str = if viewer::is_ll_hook_active() { "Actif" } else { "Secours WndProc" };
+                    let sig_tip = format!(
+                        "Chiffrement Noise_KK + 2FA vérifiée\n{mode_str} · {rtt} ms · {fps} FPS · {mbps:.1} Mbit/s\nHook clavier : {hook_str}"
+                    );
                     let _ = rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_sig, Lucide::Signal, false, false, false, &sig_tip);
                     lx += 34.0;
 
-                    // 4. Changement rapide d'écran distant (si plusieurs écrans)
+                    // 3. Changement rapide d'écran distant (si plusieurs écrans)
                     if mons.len() > 1 {
                         let r_mon = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
                         let cur_mon_tip = if cur_mon_sel == MON_ALL {
@@ -892,7 +869,7 @@ impl RdxApp {
                         lx += 34.0;
                     }
 
-                    // 5. Bouton Réglages avancés (ouvre le panneau flottant sous la barre)
+                    // 4. Bouton Réglages avancés
                     let r_set = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
                     if rdp_bar_icon_slot(
                         ui,
@@ -907,8 +884,34 @@ impl RdxApp {
                     ) {
                         self.show_flyout_settings = !self.show_flyout_settings;
                     }
+                    lx += 34.0;
 
-                    // Groupe droite : [—] [❐] [✕] (exactement comme Image 4)
+                    // Zone centrale strictement entre les boutons gauche et droite :
+                    // - En plein écran : glisser déplace LA BARRE horizontalement le long du bord haut (sans quitter le plein écran !)
+                    // - En mode fenêtré : glisser (> 4 px) déplace la fenêtre proprement !
+                    let drag_rect = Rect::from_min_max(
+                        Pos2::new(lx + 4.0, rect.top()),
+                        Pos2::new(rect.right() - 114.0, rect.bottom()),
+                    );
+                    let drag_resp = ui.interact(drag_rect, Id::new("rdp_bar_drag"), Sense::drag());
+                    if drag_resp.dragged() {
+                        if self.is_fullscreen {
+                            self.bar_x_offset += drag_resp.drag_delta().x;
+                        } else if drag_resp.drag_delta().length() > 3.0 {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                    }
+
+                    // Nom du poste distant parfaitement centré dans la zone libre
+                    ui.painter().text(
+                        drag_rect.center(),
+                        Align2::CENTER_CENTER,
+                        &hostname,
+                        FontId::proportional(12.5),
+                        Color32::from_rgb(238, 238, 238),
+                    );
+
+                    // Groupe droite : [—] [❐] [✕]
                     let r_close = Rect::from_min_size(Pos2::new(rect.right() - 38.0, rect.top() + 1.0), Vec2::new(37.0, bar_h - 2.0));
                     if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_close, Lucide::X, false, true, false, "Déconnecter la session") {
                         want_disconnect = true;
@@ -934,7 +937,6 @@ impl RdxApp {
                     if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_min, Lucide::Minus, false, false, false, "Réduire") {
                         want_minimize = true;
                     }
-                    let _ = cy;
                 });
 
             if let Some(next_mon) = cycle_mon {
@@ -959,7 +961,7 @@ impl RdxApp {
         let fly_t = ctx.animate_bool_with_time(Id::new("rdp_flyout_anim"), self.show_flyout_settings && bar_visible, 0.14);
         if fly_t > 0.01 {
             let fly_w = 360.0_f32.min(screen_rect.width() - 24.0);
-            let fly_x = (screen_rect.center().x - fly_w * 0.5).round();
+            let fly_x = (bar_x + (bar_w - fly_w) * 0.5).clamp(12.0, (screen_rect.width() - fly_w - 12.0).max(12.0));
             let fly_y = bar_h + 6.0 - (1.0 - fly_t) * 10.0;
             let mut q_changed = false;
 
@@ -1061,10 +1063,17 @@ impl RdxApp {
                             ui.separator();
 
                             let mut kb_changed = false;
-                            compact_toggle_line(ui, "Capturer touche Win & Alt+Tab", &mut self.capture_sys_keys, &mut kb_changed);
+                            compact_toggle_line(ui, "Rediriger tous les raccourcis (Win, Alt+Tab…)", &mut self.capture_sys_keys, &mut kb_changed);
                             if kb_changed {
                                 let snd = self.session.as_ref().map(|s| s.sender.clone());
                                 viewer::set_session_keyboard(true, self.capture_sys_keys, snd);
+                                self.persist_conf();
+                            }
+
+                            let mut cur_changed = false;
+                            compact_toggle_line(ui, "Afficher le repère curseur distant", &mut self.show_remote_cursor, &mut cur_changed);
+                            if cur_changed {
+                                self.persist_conf();
                             }
 
                             let mut clip_changed = false;
@@ -1170,18 +1179,8 @@ impl RdxApp {
                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 42, 42))),
             )
             .show(ctx, |ui| {
-                // En-tête application sobre
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    let logo = self.logo_tex.get_or_insert_with(|| {
-                        ctx.load_texture("rdx_brand_mark", icon::color_image(64), TextureOptions::LINEAR)
-                    });
-                    ui.add(egui::Image::new((logo.id(), Vec2::splat(22.0))));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("RDX").size(15.0).strong());
-                });
-
-                ui.add_space(16.0);
+                // Pas de doublon logo/titre RDX (déjà présents dans la barre de titre Windows au-dessus)
+                ui.add_space(4.0);
 
                 let items = [
                     (NavPage::Control, Lucide::ArrowUpRight, "Contrôler"),
@@ -2083,6 +2082,23 @@ impl RdxApp {
         if changed {
             self.sync_live_quality();
         }
+
+        ui.add_space(3.0);
+        let mut cur_ch = false;
+        settings_toggle_card(
+            ui,
+            ctx,
+            &mut self.icons,
+            "disp_remote_cursor",
+            Lucide::Monitor,
+            "Repère du curseur distant",
+            "Affiche un point discret à la position exacte du curseur sur le poste distant",
+            &mut self.show_remote_cursor,
+            &mut cur_ch,
+        );
+        if cur_ch {
+            self.persist_conf();
+        }
     }
 
     fn page_clipboard_net(&mut self, ctx: &egui::Context, ui: &mut Ui) {
@@ -2112,10 +2128,13 @@ impl RdxApp {
             "net_sys_keys",
             Lucide::Keyboard,
             "Rediriger les raccourcis système Windows",
-            "Envoie la touche Windows, Alt+Tab et les combinaisons système au poste distant",
+            "Envoie Win, Alt+Tab, Ctrl+C/V, Win+Shift+S au distant (sinon saisie texte seule)",
             &mut self.capture_sys_keys,
             &mut kb_ch,
         );
+        if kb_ch {
+            self.persist_conf();
+        }
 
         ui.add_space(16.0);
         section_label(ui, "Réseau & Identité");
