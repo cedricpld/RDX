@@ -1,0 +1,54 @@
+name: release-rdx
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - "Dockerfile.signal"
+      - "docker-compose.yml"
+      - ".github/workflows/signal.yml"
+      - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-rdx
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version (incrémentée à chaque push)
+        id: ver
+        shell: pwsh
+        run: |
+          $base = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+)\.(\d+)\.\d+"').Matches[0].Groups
+          $v = "$($base[1].Value).$($base[2].Value).${{ github.run_number }}"
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "RDX_VERSION=$v" >> $env:GITHUB_ENV
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cargo build --release --bin rdx --target x86_64-pc-windows-gnu
+          Copy-Item target\x86_64-pc-windows-gnu\release\rdx.exe rdx.exe
+
+      - name: Release GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: RDX v${{ steps.ver.outputs.version }}
+          body: "Build automatique de ${{ github.sha }} — ${{ github.event.head_commit.message }}"
+          files: rdx.exe
+          make_latest: true

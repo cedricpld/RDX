@@ -140,6 +140,7 @@ pub struct RdxApp {
 pub fn launch_gui(start_in_tray: bool, auto_host: bool) -> anyhow::Result<()> {
     // Lance le thread dédié `GetMessageW` du hook clavier AVANT OpenGL (évite tout LowLevelHooksTimeout !)
     viewer::start_keyboard_subsystem();
+    let _ = std::fs::remove_file(std::env::current_exe()?.with_file_name("rdx.update.exe"));
 
     let (_, _, my_key) = config::ensure_identity()?;
     let conf = config::load();
@@ -161,6 +162,7 @@ pub fn launch_gui(start_in_tray: bool, auto_host: bool) -> anyhow::Result<()> {
         opts,
         Box::new(move |cc| {
             setup_winui3_visuals(&cc.egui_ctx);
+            crate::update::spawn_checker(cc.egui_ctx.clone());
             let mut app = RdxApp::new(conf, my_key, tray_guard, start_in_tray);
             let ready_for_host = !app.authorized_peers.is_empty() && config::has_secret("totp.secret");
             if auto_host || start_in_tray || (app.auto_host_on_start && ready_for_host) {
@@ -627,6 +629,7 @@ impl RdxApp {
 
         // Si la fenêtre perd le focus, relâche immédiatement les modificateurs distants (évite Ctrl/Win coincé)
         let is_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        viewer::set_window_focused(is_focused);
         if !is_focused {
             if let Some(ref sess) = self.session {
                 viewer::release_remote_modifiers(&sess.sender);
@@ -1272,6 +1275,47 @@ impl RdxApp {
                         self.set_page(nav_p);
                     }
                     ui.add_space(2.0);
+                }
+
+                // Pied du rail : version, mise à jour, mode avancé
+                {
+                    let upd = crate::update::STATE.lock().map(|s| s.clone()).unwrap_or_default();
+                    let foot_h = 96.0;
+                    let avail = ui.available_height();
+                    if avail > foot_h {
+                        ui.add_space(avail - foot_h);
+                    }
+                    match upd {
+                        crate::update::UpdState::Available(rel) => {
+                            if ui
+                                .add_sized([ui.available_width(), 30.0], egui::Button::new(
+                                    RichText::new(format!("Mettre à jour (v{})", rel.version)).color(Color32::BLACK),
+                                ).fill(W_ACCENT))
+                                .on_hover_text("Télécharge la nouvelle version depuis GitHub, remplace rdx.exe et relance RDX")
+                                .clicked()
+                            {
+                                crate::update::start_install(rel, ctx.clone());
+                            }
+                        }
+                        crate::update::UpdState::Installing => {
+                            ui.label(RichText::new("Mise à jour en cours…").size(12.0).color(W_SUBTEXT));
+                        }
+                        crate::update::UpdState::Failed(e) => {
+                            ui.label(RichText::new(format!("Échec MAJ : {e}")).size(11.0).color(W_SUBTEXT));
+                        }
+                        crate::update::UpdState::Idle => {}
+                    }
+                    ui.add_space(4.0);
+                    if crate::update::is_elevated() {
+                        ui.label(RichText::new("Mode avancé : droits admin ✓").size(11.5).color(W_SUBTEXT));
+                    } else if ui
+                        .add(egui::Button::new(RichText::new("Activer le mode avancé…").size(11.5).color(W_SUBTEXT)).frame(false))
+                        .on_hover_text("Poste distant uniquement (admin requis) :\n• Connexion même si le PC est verrouillé\n• Écrans virtuels calqués sur les moniteurs du PC local")
+                        .clicked()
+                    {
+                        crate::update::request_advanced_install();
+                    }
+                    ui.label(RichText::new(format!("RDX v{}", crate::update::VERSION)).size(11.0).color(W_SUBTEXT));
                 }
 
                 // Barre verticale cyan Windows 11 (#4CC2FF) qui glisse fluidement entre les sections !

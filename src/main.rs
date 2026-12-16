@@ -12,6 +12,7 @@ mod net;
 mod proto;
 mod tray;
 mod ui;
+mod update;
 mod viewer;
 
 use anyhow::{bail, Result};
@@ -99,6 +100,16 @@ fn run(args: &[String]) -> Result<()> {
                 return Ok(());
             }
             ui::launch_gui(false, true)?
+        }
+        ["version"] => println!("RDX v{}", update::VERSION),
+        ["install-service"] => {
+            attach_parent_console();
+            if !update::is_elevated() {
+                bail!("Droits administrateur requis pour le mode avancé.");
+            }
+            // Étape 1 (préparation) : le service SYSTEM (écran verrouillé + écrans virtuels IddCx)
+            // arrive dans une prochaine version ; ce point d'entrée élevé est déjà en place.
+            println!("Mode avancé : droits admin confirmés. Service en préparation (prochaine version).");
         }
         ["init"] => {
             let (_, _, pub_hex) = config::ensure_identity()?;

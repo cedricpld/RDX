@@ -26,7 +26,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CANCEL, VK_CONTROL, VK_D, VK_F11, VK_HOME, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU,
-    VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RWIN, VK_TAB,
+    VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RWIN, VK_TAB, RegisterHotKey, UnregisterHotKey, MOD_ALT,
+    MOD_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -77,6 +78,18 @@ static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 
 const WM_RDX_REHOOK: u32 = WM_APP + 11;
 const WM_RDX_UNHOOK: u32 = WM_APP + 12;
+const WM_RDX_GRAB_ON: u32 = WM_APP + 13;
+const WM_RDX_GRAB_OFF: u32 = WM_APP + 14;
+static GRAB_STATE: AtomicBool = AtomicBool::new(false);
+
+/// Appelé à chaque frame : quand la session a le focus, réserve `Alt+Tab` / `Alt+Shift+Tab` / `Alt+Échap`
+/// via `RegisterHotKey` (filet de sécurité noyau indépendant du hook bas niveau). Libéré dès la perte de focus.
+pub fn set_window_focused(focused: bool) {
+    let want = focused && SESSION_ACTIVE.load(Ordering::Relaxed) && CAPTURE_SYS_KEYS.load(Ordering::Relaxed);
+    if GRAB_STATE.swap(want, Ordering::Relaxed) != want {
+        post_hook_cmd(if want { WM_RDX_GRAB_ON } else { WM_RDX_GRAB_OFF });
+    }
+}
 
 #[derive(Clone, Copy)]
 struct KeyEvent {
@@ -231,6 +244,29 @@ pub fn start_keyboard_subsystem() {
                                 let _ = UnhookWindowsHookEx(h);
                             }
                             HOOK_ACTIVE.store(false, Ordering::Relaxed);
+                            for id in 1..=3 {
+                                let _ = UnregisterHotKey(None, id);
+                            }
+                        }
+                        WM_RDX_GRAB_ON => {
+                            let _ = RegisterHotKey(None, 1, MOD_ALT, VK_TAB.0 as u32);
+                            let _ = RegisterHotKey(None, 2, MOD_ALT | MOD_SHIFT, VK_TAB.0 as u32);
+                            let _ = RegisterHotKey(None, 3, MOD_ALT, 0x1B);
+                        }
+                        WM_RDX_GRAB_OFF => {
+                            for id in 1..=3 {
+                                let _ = UnregisterHotKey(None, id);
+                            }
+                        }
+                        WM_HOTKEY => {
+                            // Alt (et Shift) ont déjà été transmis : on envoie Tab / Échap au distant.
+                            let (vk, sc) = if msg.wParam.0 == 3 { (0x1Bu16, 0x01u16) } else { (VK_TAB.0, 0x0Fu16) };
+                            if let Some(q) = KEY_QUEUE.get() {
+                                let _ = q.try_send(KeyEvent { vk: VK_LMENU.0, sc: 0x38, ext: false, down: true });
+                                let _ = q.try_send(KeyEvent { vk, sc, ext: false, down: true });
+                                let _ = q.try_send(KeyEvent { vk, sc, ext: false, down: false });
+                            }
+                            HOOK_SWALLOWED.fetch_add(1, Ordering::Relaxed);
                         }
                         _ => {
                             let _ = TranslateMessage(&msg);
@@ -300,6 +336,7 @@ pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender
         }
     } else {
         post_hook_cmd(WM_RDX_UNHOOK);
+        GRAB_STATE.store(false, Ordering::Relaxed);
         CTRL_DOWN.store(false, Ordering::Relaxed);
         ALT_DOWN.store(false, Ordering::Relaxed);
         WIN_DOWN.store(false, Ordering::Relaxed);
