@@ -2467,6 +2467,21 @@ impl RdxApp {
             self.persist_conf();
             self.confirm_regen_id = false;
         }
+
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.label(RichText::new(tr(en, "Par", "By")).size(11.5).color(W_DIM));
+            ui.hyperlink_to(
+                RichText::new("Cédric Paladjian").size(11.5).color(W_SUBTEXT),
+                "https://cedric-paladjian.com?s=rdx",
+            );
+            ui.label(RichText::new("·").size(11.5).color(W_DIM));
+            ui.hyperlink_to(
+                RichText::new("GitHub").size(11.5).color(W_SUBTEXT),
+                "https://github.com/cedricpld/RemDX",
+            );
+        });
     }
 }
 

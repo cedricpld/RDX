@@ -1,53 +1,48 @@
 <div align="center">
   <img src="assets/icon.svg" alt="RemDX" width="84" height="84" />
   <h1>RemDX</h1>
-  <p><strong>Bureau distant P2P chiffré, ultra-réactif et sans droits admin pour Windows 11</strong></p>
+  <p><strong>Encrypted, low-latency P2P remote desktop for Windows 11 — no admin rights required</strong></p>
   <p>
     <img src="https://img.shields.io/badge/Windows-11-0078D4?logo=windows&logoColor=white" alt="Windows 11" />
     <img src="https://img.shields.io/badge/Rust-P2P%20%2B%20DXGI-orange?logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0" />
-    <a href="https://github.com/cedricpld/RDX/releases/latest">
-      <img src="https://img.shields.io/github/v/release/cedricpld/RDX?label=Release&color=4CC2FF" alt="Latest Release" />
+    <a href="https://github.com/cedricpld/RemDX/releases/latest">
+      <img src="https://img.shields.io/github/v/release/cedricpld/RemDX?label=Release&color=4CC2FF" alt="Latest Release" />
     </a>
   </p>
 </div>
 
 ---
 
-Voir [docs/CAHIER_DES_CHARGES.md](docs/CAHIER_DES_CHARGES.md).
+## Key Features
+- **Zero port forwarding**: automatic **STUN + LAN + UDP signaling** and **P2P UDP hole punching**, with an end-to-end encrypted relay fallback when direct P2P is blocked by strict NATs.
+- **End-to-end security**:
+  - Mutual authentication using pinned X25519 public keys (**Noise_KK**, ChaCha20-Poly1305, BLAKE2s) with a 128-bit sliding anti-replay window.
+  - Mandatory **TOTP 2FA** on every session (built-in QR Code, single-use codes, brute-force lockout).
+  - Private keys and TOTP secrets encrypted at rest via **Windows DPAPI** in `%APPDATA%\RDX`.
+- **Dual-channel RUDP transport**:
+  - **Channel 0 (priority)**: keyboard, mouse, clipboard, and monitor switches delivered immediately without waiting behind video frames.
+  - **Channel 1 (video)**: multi-threaded (`rayon`) hybrid 60/120 FPS codec with automatic lossless refinement when still, selective ACK (SACK), and anti-bufferbloat pacing.
+- **Color accuracy & multi-monitor**:
+  - Per-Monitor DPI V2, all resolutions, aspect ratios (16:9, 16:10, 21:9, 4:3), and DXGI orientations (**Landscape, Portrait 90°/270°, 180°**, or **All displays**).
+  - Switchable color depth: **8-bpc** (32-bit sRGB), **10-bpc**, **12-bpc**, and **16-bit** neutral 5:5:5.
+- **Native Windows 11 UX**:
+  - Single portable `.exe` (no admin rights required), system tray integration, FR/EN interface, and auto-update via GitHub Releases.
+  - Auto-hiding RDP-style top bar in fullscreen, bidirectional clipboard (text, screenshots, small files ≤ 10 MB), and full system shortcut capture (`Win`, `Alt+Tab`, `Win+Shift+S`).
 
-## Points clés (v0.2)
-- **Zéro redirection de port côté utilisateur** : découverte **STUN + LAN + Signalisation UDP** (`rdx.lab.cedric-paladjian.com:47801` par défaut) et **hole punching UDP P2P** automatique (avec relais chiffré de bout en bout en secours si un réseau bloque le P2P direct).
-- **Sécurité de bout en bout** :
-  - Authentification mutuelle par clés publiques X25519 épinglées (**Noise_KK**, ChaCha20-Poly1305, BLAKE2s) + fenêtre anti-rejeu glissante 128 bits.
-  - **Double authentification TOTP** obligatoire à chaque session (QR Code intégré directement dans l'interface, usage unique par code, verrouillage anti-bruteforce 5 min après 3 échecs).
-  - Clé privée et secret TOTP chiffrés via **Windows DPAPI** dans `%APPDATA%\RDX`.
-- **Transport RUDP double canal** :
-  - **Canal 0 prioritaire** : clavier, souris et changements d'écran envoyés immédiatement sans jamais être ralentis par une trame vidéo.
-  - **Canal 1 flux vidéo** : tuiles 64×64 modifiées compressées en LZ4, acquittement sélectif (SACK) et régulation anti-bufferbloat.
-- **Qualité & tous formats d'écrans** :
-  - Prise en charge Per-Monitor DPI V2, toutes résolutions, tous ratios (16:9, 16:10, 21:9, 4:3) et toutes orientations DXGI (**Paysage, Portrait 90°/270°, 180°**, ou **Tous les écrans** simultanément).
-  - Modes **32 bits** (fidélité couleur exacte sans perte) et **16 bits** (RGB565 sans flou chroma, débit réduit de moitié) commutables en direct.
-- **Interface & Plein écran façon RDP Windows** :
-  - Icône vectorielle [assets/icon.svg](assets/icon.svg) intégrée à l'exécutable `.exe`, à la fenêtre, à l'interface et au **System Tray**.
-  - **Maximiser → Plein écran automatique**, raccourcis `Ctrl+Alt+Pause` / `Ctrl+Alt+F11`, et **barre supérieure auto-masquée** dès que le curseur touche le haut de l'écran (changement d'écran `1` / `2` / `Tous`, ratio `Ajuster` / `1:1` / `Remplir`, `32-bit` / `16-bit`, options clavier `Win` / `Alt+Tab`, épingler, réduire `—`, fenêtrer `❐`, déconnecter `✕`).
-
-## Utilisation rapide (100 % graphique)
-1. **Installation / compilation** (sans droits admin) : double-clique sur `install.bat` (génère `rdx.exe`).
-2. **Sur le PC école** : lance `rdx.exe` → onglet **Ce poste** :
-   - Copie la clé publique du poste école.
-   - Colle la clé publique de ton PC maison dans *Poste autorisé*.
-   - Clique sur **Générer la clé 2FA** et scanne le **QR Code** affiché avec ton téléphone.
-   - Active *Lancer automatiquement en arrière-plan (Tray)* puis clique sur **Activer le partage** → **Réduire dans le Tray**.
-3. **Sur le PC maison** : lance `rdx.exe` → onglet **Contrôler** :
-   - Colle la clé publique du PC école, tape ton code 2FA à 6 chiffres et clique sur **Se connecter au poste**.
-
-## Mise à jour du serveur de signalisation NAS
-Le conteneur `rdx-signal` ([src/bin/rdx-signal.rs](src/bin/rdx-signal.rs)) a été enrichi en **v2** (support multi-candidats LAN + STUN + Observé pour traverser le NAT même lorsque ton PC maison est derrière la même Freebox que ton NAS, tout en restant rétrocompatible v1). Pousse la branche `main` sur GitHub pour que GitHub Actions + Watchtower mettent automatiquement ton NAS à jour.
+## Quick Start
+1. Download `remdx.exe` from the [Latest Release](https://github.com/cedricpld/RemDX/releases/latest) (or run `install.bat` to build locally).
+2. **On the remote PC** (*This PC* tab):
+   - Copy its public key.
+   - Add the controlling PC's public key under *Add authorized PC*.
+   - Click **Generate 2FA** and scan the QR Code with your authenticator app.
+   - Click **Enable** (and optionally *To Tray* / *Start automatically with Windows*).
+3. **On the local PC** (*Control* tab):
+   - Paste the remote PC's public key, enter the 6-digit 2FA code, and click **Connect**.
 
 ## Code Signing Policy
 Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
-- **Build & signature** : les binaires officiels (`remdx.exe`) sont compilés et signés exclusivement via GitHub Actions à partir de ce dépôt.
-- **Périmètre** : aucun autre binaire compilé localement n'est signé.
-- **Équipe** : mainteneur unique (`cedricpld`).
+- **Build & signing**: official binaries (`remdx.exe`) are built and signed exclusively through GitHub Actions from this repository.
+- **Scope**: no locally compiled binaries are signed.
+- **Team**: single maintainer (`cedricpld`).

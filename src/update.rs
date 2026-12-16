@@ -11,7 +11,7 @@ pub const VERSION: &str = match option_env!("RDX_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
 };
-const API: &str = "https://api.github.com/repos/cedricpld/RDX/releases/latest";
+const API: &str = "https://api.github.com/repos/cedricpld/RemDX/releases/latest";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Debug)]
@@ -63,7 +63,9 @@ pub fn check() -> Result<Option<Release>> {
         }
     }
     let Some(url) = url else { return Ok(None) };
-    if !url.starts_with("https://github.com/cedricpld/RDX/") {
+    if !url.starts_with("https://github.com/cedricpld/RemDX/")
+        && !url.starts_with("https://github.com/cedricpld/RDX/")
+    {
         bail!("URL de release inattendue");
     }
     let version = tag.trim_start_matches('v').to_string();
