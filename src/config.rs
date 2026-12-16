@@ -117,6 +117,105 @@ pub fn signal_server(c: &Conf) -> String {
         .unwrap_or_else(|| DEFAULT_SIGNAL.to_string())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorizedPeer {
+    pub name: String,
+    pub key: String,
+}
+
+/// Charge la liste des postes autorisés (migre automatiquement l'ancien champ `viewer_key`).
+pub fn load_authorized_peers(c: &Conf) -> Vec<AuthorizedPeer> {
+    let mut out = Vec::new();
+    if let Some(raw) = c.get("authorized_peers") {
+        for entry in raw.split(';') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            if let Some((name, key)) = entry.split_once('|') {
+                let k = key.trim().to_string();
+                if parse_key32(&k).is_ok() && !out.iter().any(|p: &AuthorizedPeer| p.key == k) {
+                    out.push(AuthorizedPeer {
+                        name: name.trim().to_string(),
+                        key: k,
+                    });
+                }
+            }
+        }
+    }
+    if let Some(legacy) = c.get("viewer_key") {
+        let k = legacy.trim().to_string();
+        if parse_key32(&k).is_ok() && !out.iter().any(|p| p.key == k) {
+            out.push(AuthorizedPeer {
+                name: "Poste principal".into(),
+                key: k,
+            });
+        }
+    }
+    out
+}
+
+pub fn save_authorized_peers(c: &mut Conf, peers: &[AuthorizedPeer]) {
+    let serialized: Vec<String> = peers
+        .iter()
+        .map(|p| {
+            let clean_name = p.name.replace([';', '|', '\n', '\r'], " ").trim().to_string();
+            let label = if clean_name.is_empty() { "Poste autorisé".into() } else { clean_name };
+            format!("{label}|{}", p.key.trim())
+        })
+        .collect();
+    c.insert("authorized_peers".into(), serialized.join(";"));
+    if let Some(first) = peers.first() {
+        c.insert("viewer_key".into(), first.key.clone());
+    } else {
+        c.remove("viewer_key");
+    }
+}
+
+/// Charge la liste des postes distants enregistrés (migre automatiquement `host_key`).
+pub fn load_saved_remotes(c: &Conf) -> Vec<AuthorizedPeer> {
+    let mut out = Vec::new();
+    if let Some(raw) = c.get("saved_remotes") {
+        for entry in raw.split(';') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            if let Some((name, key)) = entry.split_once('|') {
+                let k = key.trim().to_string();
+                if parse_key32(&k).is_ok() && !out.iter().any(|p: &AuthorizedPeer| p.key == k) {
+                    out.push(AuthorizedPeer {
+                        name: name.trim().to_string(),
+                        key: k,
+                    });
+                }
+            }
+        }
+    }
+    if let Some(legacy) = c.get("host_key") {
+        let k = legacy.trim().to_string();
+        if parse_key32(&k).is_ok() && !out.iter().any(|p| p.key == k) {
+            out.push(AuthorizedPeer {
+                name: "PC École".into(),
+                key: k,
+            });
+        }
+    }
+    out
+}
+
+pub fn save_saved_remotes(c: &mut Conf, remotes: &[AuthorizedPeer]) {
+    let serialized: Vec<String> = remotes
+        .iter()
+        .map(|p| {
+            let clean_name = p.name.replace([';', '|', '\n', '\r'], " ").trim().to_string();
+            let label = if clean_name.is_empty() { "Poste distant".into() } else { clean_name };
+            format!("{label}|{}", p.key.trim())
+        })
+        .collect();
+    c.insert("saved_remotes".into(), serialized.join(";"));
+}
+
 pub fn parse_key32(hex_str: &str) -> Result<[u8; 32]> {
     let cleaned: String = hex_str.chars().filter(|c| !c.is_whitespace()).collect();
     let raw = hex::decode(&cleaned).context("La clé doit être en hexadécimal (64 caractères)")?;

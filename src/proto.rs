@@ -1,12 +1,15 @@
 //! Protocole applicatif binaire RDX v0.3.
 use anyhow::{bail, Result};
 
-// Canal 0 (contrôle & entrées prioritaires)
+// Canal 0 (contrôle, entrées & presse-papiers)
 pub const AUTH: u8 = 1;           // viewer -> host : [AUTH, totp_utf8...]
 pub const AUTH_OK: u8 = 2;        // host -> viewer : [AUTH_OK, ok_u8]
-pub const MONITORS_LIST: u8 = 3;  // host -> viewer : liste des écrans distants
+pub const MONITORS_LIST: u8 = 3;  // host -> viewer : nom d'hôte + liste des écrans distants
 pub const SELECT_MONITOR: u8 = 5; // viewer -> host : [SELECT_MONITOR, id_u8 (255 = Tous)]
 pub const SET_QUALITY: u8 = 6;    // viewer -> host : [SET_QUALITY, codec_u8, bit_depth_u8, quality_u8, max_fps_u8]
+pub const CLIP_TEXT: u8 = 7;      // bidirectionnel : [CLIP_TEXT, lz4_utf8...]
+pub const CLIP_IMAGE: u8 = 8;     // bidirectionnel : [CLIP_IMAGE, w u32, h u32, raw_len u32, lz4_rgba...]
+pub const CLIP_FILES: u8 = 9;     // bidirectionnel : [CLIP_FILES, count u16, [name_len u16, name, len u32, lz4_bytes]...]
 
 pub const MOUSE_MOVE: u8 = 10;    // [MOUSE_MOVE, nx u16, ny u16]
 pub const MOUSE_BTN: u8 = 11;     // [MOUSE_BTN, btn u8, down u8]
@@ -157,8 +160,12 @@ impl MonitorDesc {
     }
 }
 
-pub fn encode_monitors(list: &[MonitorDesc]) -> Vec<u8> {
-    let mut b = vec![MONITORS_LIST, list.len().min(32) as u8];
+pub fn encode_monitors_with_host(hostname: &str, list: &[MonitorDesc]) -> Vec<u8> {
+    let hb = hostname.as_bytes();
+    let hlen = hb.len().min(64);
+    let mut b = vec![MONITORS_LIST, hlen as u8];
+    b.extend_from_slice(&hb[..hlen]);
+    b.push(list.len().min(32) as u8);
     for m in list.iter().take(32) {
         b.push(m.id);
         b.extend_from_slice(&m.x.to_le_bytes());
@@ -174,11 +181,13 @@ pub fn encode_monitors(list: &[MonitorDesc]) -> Vec<u8> {
     b
 }
 
-pub fn decode_monitors(msg: &[u8]) -> Result<Vec<MonitorDesc>> {
+pub fn decode_monitors_with_host(msg: &[u8]) -> Result<(String, Vec<MonitorDesc>)> {
     let mut r = Rd::new(msg);
     if r.u8()? != MONITORS_LIST {
         bail!("tag MONITORS_LIST attendu");
     }
+    let hlen = r.u8()? as usize;
+    let hostname = String::from_utf8_lossy(r.bytes(hlen)?).into_owned();
     let count = r.u8()? as usize;
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
@@ -192,7 +201,7 @@ pub fn decode_monitors(msg: &[u8]) -> Result<Vec<MonitorDesc>> {
         let name = String::from_utf8_lossy(r.bytes(nlen)?).into_owned();
         out.push(MonitorDesc { id, name, x, y, w, h, portrait });
     }
-    Ok(out)
+    Ok((hostname, out))
 }
 
 pub struct Rd<'a> {

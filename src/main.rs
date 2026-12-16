@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod capture;
+mod clipboard;
 mod codec;
 mod config;
 mod crypto;

@@ -1,6 +1,13 @@
-//! Session Viewer P2P : connexion, authentification 2FA, décodage parallèle (`rayon` + SIMD)
-//! et capture clavier bas niveau fiable par PID du processus au premier plan.
+//! Session Viewer P2P :
+//!   1. Capture clavier double-couche inratable :
+//!      - Couche 1 : Thread Win32 dédié exclusivement à `WH_KEYBOARD_LL` + `GetMessageW`
+//!        (ne subit jamais le timeout 300 ms d'OpenGL/UI -> capture `Alt+Tab`, `Win`, raccourcis, texte).
+//!      - Couche 2 : Sous-classement `WndProc` (`WM_KEYDOWN` / `WM_SYSKEYDOWN`) sur le `HWND` RDX
+//!        en secours automatique si un antivirus/anti-cheat bloque les hooks globaux.
+//!   2. Synchronisation bidirectionnelle du presse-papiers (Texte, Images, Fichiers légers <= 10 Mo).
+//!   3. Décodage vidéo parallèle (`rayon` + SIMD).
 use crate::{
+    clipboard::ClipboardSync,
     codec::decode_frame_parallel,
     config,
     net::{self, P2pSender},
@@ -8,10 +15,10 @@ use crate::{
     tray,
 };
 use anyhow::{bail, Result};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -34,17 +41,20 @@ pub struct ActiveSession {
     pub sender: P2pSender,
     pub frame: Arc<Mutex<DecodedFrame>>,
     pub monitors: Arc<Mutex<Vec<MonitorDesc>>>,
+    pub remote_hostname: Arc<Mutex<String>>,
+    pub clipboard_enabled: Arc<AtomicBool>,
     pub fps: Arc<AtomicU32>,
+    stop_clip: Arc<AtomicBool>,
 }
 
 impl Drop for ActiveSession {
     fn drop(&mut self) {
+        self.stop_clip.store(true, Ordering::Relaxed);
         set_session_keyboard(false, true, None);
         self.sender.close();
     }
 }
 
-// État partagé avec le hook clavier bas niveau Win32 (installé sur le thread UI principal)
 static MY_PID: AtomicU32 = AtomicU32::new(0);
 static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CAPTURE_SYS_KEYS: AtomicBool = AtomicBool::new(true);
@@ -52,29 +62,77 @@ static TOGGLE_FS_REQ: AtomicBool = AtomicBool::new(false);
 static CTRL_DOWN: AtomicBool = AtomicBool::new(false);
 static ALT_DOWN: AtomicBool = AtomicBool::new(false);
 static KEY_SENDER: OnceLock<Mutex<Option<P2pSender>>> = OnceLock::new();
-static HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
+static HOOK_THREAD_STARTED: AtomicBool = AtomicBool::new(false);
+static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
+static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 
-/// Installe le hook clavier bas niveau directement sur le thread de la boucle de messages UI Windows.
-pub fn install_keyboard_hook_on_ui_thread() {
+#[link(name = "user32")]
+extern "system" {
+    fn SetWindowLongPtrW(hWnd: *mut core::ffi::c_void, nIndex: i32, dwNewLong: isize) -> isize;
+    fn CallWindowProcW(
+        lpPrevWndFunc: isize,
+        hWnd: *mut core::ffi::c_void,
+        Msg: u32,
+        wParam: usize,
+        lParam: isize,
+    ) -> isize;
+}
+
+const GWLP_WNDPROC_IDX: i32 = -4;
+
+/// Démarre un thread Win32 dédié UNIQUEMENT au hook clavier bas niveau (`GetMessageW` pur).
+/// Indispensable sous Windows 11 : un hook installé sur le thread OpenGL est tué par le noyau
+/// dès qu'un rendu ou chargement de police dépasse `LowLevelHooksTimeout` (300 ms).
+pub fn start_keyboard_subsystem() {
     let pid = unsafe { GetCurrentProcessId() };
     MY_PID.store(pid, Ordering::Relaxed);
-    if !HOOK_INSTALLED.swap(true, Ordering::Relaxed) {
+    if !HOOK_THREAD_STARTED.swap(true, Ordering::Relaxed) {
+        std::thread::Builder::new()
+            .name("rdx-kb-hook".into())
+            .spawn(move || unsafe {
+                let hmod = GetModuleHandleW(None).unwrap_or_default();
+                let _hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), hmod, 0);
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).into() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            })
+            .expect("thread hook clavier");
+    }
+}
+
+/// Enregistre le `HWND` principal (pour le Tray) et installe la sous-classe `WndProc` de secours
+/// au cas où un anti-cheat local bloquerait `WH_KEYBOARD_LL`.
+pub fn attach_window_hwnd(hwnd_val: isize) {
+    if hwnd_val == 0 {
+        return;
+    }
+    tray::register_main_hwnd(hwnd_val);
+    let prev_hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
+    if prev_hwnd != hwnd_val {
         unsafe {
-            let hmod = GetModuleHandleW(None).unwrap_or_default();
-            let _ = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), hmod, 0);
+            let old_proc = SetWindowLongPtrW(
+                hwnd_val as *mut _,
+                GWLP_WNDPROC_IDX,
+                subclass_wnd_proc as *const () as usize as isize,
+            );
+            if old_proc != 0 {
+                ORIG_WNDPROC.store(old_proc, Ordering::Relaxed);
+                SUBCLASSED_HWND.store(hwnd_val, Ordering::Relaxed);
+            }
         }
     }
 }
 
-/// Détecte automatiquement le HWND principal appartenant à notre processus pour le System Tray.
-pub fn sync_foreground_hwnd_for_tray() {
+pub fn sync_foreground_hwnd() {
     unsafe {
         let fg = GetForegroundWindow();
         if !fg.0.is_null() {
             let mut pid = 0u32;
             GetWindowThreadProcessId(fg, Some(&mut pid));
             if pid != 0 && pid == MY_PID.load(Ordering::Relaxed) {
-                tray::register_main_hwnd(fg.0 as isize);
+                attach_window_hwnd(fg.0 as isize);
             }
         }
     }
@@ -95,6 +153,42 @@ pub fn take_fullscreen_hotkey() -> bool {
     TOGGLE_FS_REQ.swap(false, Ordering::Relaxed)
 }
 
+fn dispatch_key_event(vk: u16, sc: u16, ext: bool, down: bool) -> bool {
+    if [VK_CONTROL.0, VK_LCONTROL.0, VK_RCONTROL.0].contains(&vk) {
+        CTRL_DOWN.store(down, Ordering::Relaxed);
+    }
+    if [VK_MENU.0, VK_LMENU.0, VK_RMENU.0].contains(&vk) {
+        ALT_DOWN.store(down, Ordering::Relaxed);
+    }
+
+    let is_fs_combo = (vk == VK_CANCEL.0 || vk == VK_PAUSE.0 || vk == VK_HOME.0 || vk == VK_F11.0)
+        && CTRL_DOWN.load(Ordering::Relaxed)
+        && ALT_DOWN.load(Ordering::Relaxed);
+    if is_fs_combo {
+        if down {
+            TOGGLE_FS_REQ.store(true, Ordering::Relaxed);
+        }
+        return true; // consommé localement pour basculer le plein écran
+    }
+
+    if let Some(slot) = KEY_SENDER.get() {
+        if let Ok(guard) = slot.lock() {
+            if let Some(ref sender) = *guard {
+                let mut m = Vec::with_capacity(7);
+                m.push(KEY);
+                m.extend_from_slice(&vk.to_le_bytes());
+                m.extend_from_slice(&sc.to_le_bytes());
+                m.push(ext as u8);
+                m.push(down as u8);
+                let _ = sender.send_ctrl(m);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Couche 1 : Hook clavier bas niveau sur thread dédié (intercepte aussi `Alt+Tab` et `Win`).
 unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && SESSION_ACTIVE.load(Ordering::Relaxed) {
         let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
@@ -110,28 +204,6 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
                     let vk = (k.vkCode & 0xFFFF) as u16;
                     let sc = (k.scanCode & 0xFF) as u16;
 
-                    if [VK_CONTROL.0, VK_LCONTROL.0, VK_RCONTROL.0].contains(&vk) {
-                        CTRL_DOWN.store(!up, Ordering::Relaxed);
-                    }
-                    if [VK_MENU.0, VK_LMENU.0, VK_RMENU.0].contains(&vk) {
-                        ALT_DOWN.store(!up, Ordering::Relaxed);
-                    }
-
-                    // Raccourcis locaux pour basculer plein écran <-> fenêtré :
-                    // Ctrl+Alt+Pause, Ctrl+Alt+Home ou Ctrl+Alt+F11
-                    let is_fs_combo =
-                        (vk == VK_CANCEL.0 || vk == VK_PAUSE.0 || vk == VK_HOME.0 || vk == VK_F11.0)
-                            && CTRL_DOWN.load(Ordering::Relaxed)
-                            && ALT_DOWN.load(Ordering::Relaxed);
-                    if is_fs_combo {
-                        if !up {
-                            TOGGLE_FS_REQ.store(true, Ordering::Relaxed);
-                        }
-                        return LRESULT(1);
-                    }
-
-                    // Si l'utilisateur a décoché la capture des touches système (Win / Alt+Tab),
-                    // seules Win et Alt+Tab restent locales — toutes les autres frappes vont au PC distant !
                     if !CAPTURE_SYS_KEYS.load(Ordering::Relaxed) {
                         let is_win = vk == VK_LWIN.0 || vk == VK_RWIN.0;
                         let is_alt_tab = vk == VK_TAB.0 && ALT_DOWN.load(Ordering::Relaxed);
@@ -140,18 +212,10 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
                         }
                     }
 
-                    if let Some(slot) = KEY_SENDER.get() {
-                        if let Some(ref sender) = *slot.lock().unwrap() {
-                            let mut m = Vec::with_capacity(7);
-                            m.push(KEY);
-                            m.extend_from_slice(&vk.to_le_bytes());
-                            m.extend_from_slice(&sc.to_le_bytes());
-                            m.push(ext as u8);
-                            m.push((!up) as u8);
-                            let _ = sender.send_ctrl(m);
-                        }
+                    if dispatch_key_event(vk, sc, ext, !up) {
+                        // LRESULT(1) bloque la génération de WM_KEYDOWN local ET empêche Alt+Tab/Win local !
+                        return LRESULT(1);
                     }
-                    return LRESULT(1);
                 }
             }
         }
@@ -159,11 +223,42 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
     CallNextHookEx(None, code, wp, lp)
 }
 
+/// Couche 2 (Secours anti-cheat) : si `WH_KEYBOARD_LL` n'a pas avalé la touche, `WndProc` reçoit
+/// `WM_KEYDOWN` / `WM_KEYUP` / `WM_SYSKEYDOWN` / `WM_SYSKEYUP` et la transmet immédiatement !
+unsafe extern "system" fn subclass_wnd_proc(
+    hwnd: *mut core::ffi::c_void,
+    msg: u32,
+    wp: usize,
+    lp: isize,
+) -> isize {
+    if SESSION_ACTIVE.load(Ordering::Relaxed) {
+        match msg {
+            WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
+                let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                let vk = (wp & 0xFFFF) as u16;
+                let sc = ((lp >> 16) & 0xFF) as u16;
+                let ext = ((lp >> 24) & 1) != 0;
+                if dispatch_key_event(vk, sc, ext, down) {
+                    return 0;
+                }
+            }
+            _ => {}
+        }
+    }
+    let orig = ORIG_WNDPROC.load(Ordering::Relaxed);
+    if orig != 0 {
+        CallWindowProcW(orig, hwnd, msg, wp, lp)
+    } else {
+        DefWindowProcW(HWND(hwnd), msg, WPARAM(wp), LPARAM(lp)).0
+    }
+}
+
 pub fn connect_session(
     signal_server: &str,
     host_key_hex: &str,
     totp_code: &str,
     initial_quality: QualityParams,
+    initial_clipboard_sync: bool,
     egui_ctx: eframe::egui::Context,
     on_status: impl Fn(&str),
 ) -> Result<ActiveSession> {
@@ -195,21 +290,62 @@ pub fn connect_session(
     let (sender, rx_ctrl, rx_video) = link.into_parts();
     let frame = Arc::new(Mutex::new(DecodedFrame::default()));
     let monitors = Arc::new(Mutex::new(Vec::<MonitorDesc>::new()));
+    let remote_hostname = Arc::new(Mutex::new(String::from("poste-distant")));
+    let clipboard_enabled = Arc::new(AtomicBool::new(initial_clipboard_sync));
+    let stop_clip = Arc::new(AtomicBool::new(false));
     let fps = Arc::new(AtomicU32::new(0));
+    let clip_sync = Arc::new(Mutex::new(ClipboardSync::default()));
 
-    let mons_c = monitors.clone();
-    let ctx_c = egui_ctx.clone();
-    std::thread::spawn(move || {
-        while let Ok(msg) = rx_ctrl.recv() {
-            if msg.first() == Some(&MONITORS_LIST) {
-                if let Ok(list) = decode_monitors(&msg) {
-                    *mons_c.lock().unwrap() = list;
-                    ctx_c.request_repaint();
+    // Thread presse-papiers sortant (PC local -> PC distant : texte, images, fichiers <= 10 Mo)
+    {
+        let clip_w = clip_sync.clone();
+        let clip_on = clipboard_enabled.clone();
+        let stop_c = stop_clip.clone();
+        let snd_c = sender.clone();
+        std::thread::spawn(move || {
+            while !stop_c.load(Ordering::Relaxed) && snd_c.telemetry.connected.load(Ordering::Relaxed) {
+                if clip_on.load(Ordering::Relaxed) {
+                    let pkt = clip_w.lock().unwrap().poll_local_change();
+                    if let Some(p) = pkt {
+                        let _ = snd_c.send_ctrl(p);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(260));
+            }
+        });
+    }
+
+    // Thread contrôle entrant (topologie écrans + nom de machine + presse-papiers distant)
+    {
+        let mons_c = monitors.clone();
+        let host_c = remote_hostname.clone();
+        let clip_r = clip_sync;
+        let clip_on = clipboard_enabled.clone();
+        let ctx_c = egui_ctx.clone();
+        std::thread::spawn(move || {
+            while let Ok(msg) = rx_ctrl.recv() {
+                match msg.first().copied() {
+                    Some(MONITORS_LIST) => {
+                        if let Ok((hname, list)) = decode_monitors_with_host(&msg) {
+                            if !hname.is_empty() {
+                                *host_c.lock().unwrap() = hname.to_lowercase();
+                            }
+                            *mons_c.lock().unwrap() = list;
+                            ctx_c.request_repaint();
+                        }
+                    }
+                    Some(CLIP_TEXT | CLIP_IMAGE | CLIP_FILES) => {
+                        if clip_on.load(Ordering::Relaxed) {
+                            let _ = clip_r.lock().unwrap().apply_remote_packet(&msg);
+                        }
+                    }
+                    _ => {}
                 }
             }
-        }
-    });
+        });
+    }
 
+    // Thread décodage vidéo parallèle
     let frame_v = frame.clone();
     let fps_v = fps.clone();
     let ctx_v = egui_ctx;
@@ -218,7 +354,6 @@ pub fn connect_session(
         let mut t0 = Instant::now();
         while let Ok(msg) = rx_video.recv() {
             if msg.first() == Some(&FRAME) {
-                // Tout le décodage JPEG SIMD / LZ4 se fait en parallèle HORS du verrou !
                 if let Ok(parsed) = decode_frame_parallel(&msg) {
                     {
                         let mut guard = frame_v.lock().unwrap();
@@ -258,7 +393,10 @@ pub fn connect_session(
         sender,
         frame,
         monitors,
+        remote_hostname,
+        clipboard_enabled,
         fps,
+        stop_clip,
     })
 }
 

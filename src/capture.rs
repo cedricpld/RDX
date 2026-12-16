@@ -117,12 +117,11 @@ impl SingleDup {
             let w = (desk.right - desk.left) as u32;
             let h = (desk.bottom - desk.top) as u32;
 
-            // Si 10-bit ou 12-bit demandé, on négocie les formats WCG/HDR natifs via IDXGIOutput5::DuplicateOutput1
+            // Négocie R10G10B10A2_UNORM (même courbe sRGB que B8G8R8A8, sans déclencher le tone-mapping scRGB HDR de DWM)
             let dup = if want_deep {
                 if let Ok(out5) = output.cast::<IDXGIOutput5>() {
                     let fmts = [
                         DXGI_FORMAT_R10G10B10A2_UNORM,
-                        DXGI_FORMAT_R16G16B16A16_FLOAT,
                         DXGI_FORMAT_B8G8R8A8_UNORM,
                     ];
                     out5.DuplicateOutput1(&dev, 0, &fmts)
@@ -298,20 +297,21 @@ fn map_rotated_coords(
 fn sample_pixel_12bit(src: &[u8], si: usize, fmt: DXGI_FORMAT) -> (u16, u16, u16) {
     if fmt == DXGI_FORMAT_R10G10B10A2_UNORM {
         let p = u32::from_le_bytes([src[si], src[si + 1], src[si + 2], src[si + 3]]);
-        let r10 = (p & 0x3FF) as u16;
-        let g10 = ((p >> 10) & 0x3FF) as u16;
-        let b10 = ((p >> 20) & 0x3FF) as u16;
-        ((r10 << 2) | (r10 >> 8), (g10 << 2) | (g10 >> 8), (b10 << 2) | (b10 >> 8))
+        let r10 = ((p & 0x3FF) as u16).min(1020);
+        let g10 = (((p >> 10) & 0x3FF) as u16).min(1020);
+        let b10 = (((p >> 20) & 0x3FF) as u16).min(1020);
+        (r10 << 2, g10 << 2, b10 << 2)
     } else if fmt == DXGI_FORMAT_R16G16B16A16_FLOAT {
         let r = f16_to_srgb12(u16::from_le_bytes([src[si], src[si + 1]]));
         let g = f16_to_srgb12(u16::from_le_bytes([src[si + 2], src[si + 3]]));
         let b = f16_to_srgb12(u16::from_le_bytes([src[si + 4], src[si + 5]]));
         (r, g, b)
     } else {
+        // Alignement exact sans biais (rem = 0 -> correspondance 1:1 avec le mode 8-bpc)
         let b = src[si] as u16;
         let g = src[si + 1] as u16;
         let r = src[si + 2] as u16;
-        ((r << 4) | (r >> 4), (g << 4) | (g >> 4), (b << 4) | (b >> 4))
+        (r << 4, g << 4, b << 4)
     }
 }
 

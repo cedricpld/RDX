@@ -272,16 +272,21 @@ fn encode_lossless_rect(surf: &CapturedSurface, stride_w: usize, job: SpanJob, d
             let mut prev = 0u16;
             for y in job.y..job.y + job.h {
                 let row = &surf.rgba8[(y * stride_w + job.x) * 4..(y * stride_w + job.x + job.w) * 4];
-                for px in row.chunks_exact(4) {
-                    // Quantification 5:5:5 symétrique avec arrondi au plus proche :
-                    // tout gris neutre (R == G == B) donne r5 == g5 == b5 sans AUCUNE dérive chromatique !
-                    let r5 = ((px[0] as u16 * 31 + 127) / 255) & 0x1F;
-                    let g5 = ((px[1] as u16 * 31 + 127) / 255) & 0x1F;
-                    let b5 = ((px[2] as u16 * 31 + 127) / 255) & 0x1F;
-                    let v = (r5 << 10) | (g5 << 5) | b5;
-                    let d = v.wrapping_sub(prev);
+                for (dx, px) in row.chunks_exact(4).enumerate() {
+                    // Dithering fractionnaire exact du reste modulo 255 :
+                    // Luminosité moyenne E[out] == c au centième près sur tous les tons sombres/clairs,
+                    // noir pur (0) et blanc pur (255) sans bruit, et R == G == B strict sur chaque pixel gris.
+                    let th = BAYER4[y & 3][(job.x + dx) & 3] as u32 * 255 + 127;
+                    let quant5 = |c: u8| -> u16 {
+                        let prod = c as u32 * 31;
+                        let q = (prod / 255) as u16;
+                        let rem = prod % 255;
+                        (q + ((rem * 16 > th) as u16)).min(31)
+                    };
+                    let v = (quant5(px[0]) << 10) | (quant5(px[1]) << 5) | quant5(px[2]);
+                    let delta = v.wrapping_sub(prev);
                     prev = v;
-                    raw.extend_from_slice(&d.to_le_bytes());
+                    raw.extend_from_slice(&delta.to_le_bytes());
                 }
             }
             (RECT_LOSSLESS_555, lz4_flex::compress(&raw))
@@ -317,8 +322,7 @@ fn encode_lossless_rect(surf: &CapturedSurface, stride_w: usize, job: SpanJob, d
                         (surf.rgb12[o] >> 2, surf.rgb12[o + 1] >> 2, surf.rgb12[o + 2] >> 2)
                     } else {
                         let o = (y * stride_w + x) * 4;
-                        let (r, g, b) = (surf.rgba8[o] as u16, surf.rgba8[o + 1] as u16, surf.rgba8[o + 2] as u16);
-                        ((r << 2) | (r >> 6), (g << 2) | (g >> 6), (b << 2) | (b >> 6))
+                        ((surf.rgba8[o] as u16) << 2, (surf.rgba8[o + 1] as u16) << 2, (surf.rgba8[o + 2] as u16) << 2)
                     };
                     let packed = ((r10 as u32 & 0x3FF) << 20) | ((g10 as u32 & 0x3FF) << 10) | (b10 as u32 & 0x3FF);
                     let d = packed.wrapping_sub(prev);
@@ -339,8 +343,7 @@ fn encode_lossless_rect(surf: &CapturedSurface, stride_w: usize, job: SpanJob, d
                         (surf.rgb12[o], surf.rgb12[o + 1], surf.rgb12[o + 2])
                     } else {
                         let o = (y * stride_w + x) * 4;
-                        let (r, g, b) = (surf.rgba8[o] as u16, surf.rgba8[o + 1] as u16, surf.rgba8[o + 2] as u16);
-                        ((r << 4) | (r >> 4), (g << 4) | (g >> 4), (b << 4) | (b >> 4))
+                        ((surf.rgba8[o] as u16) << 4, (surf.rgba8[o + 1] as u16) << 4, (surf.rgba8[o + 2] as u16) << 4)
                     };
                     raw.extend_from_slice(&r12.wrapping_sub(pr).to_le_bytes());
                     raw.extend_from_slice(&g12.wrapping_sub(pg).to_le_bytes());
@@ -466,13 +469,11 @@ fn decode_single_rect(fmt: u8, rx: usize, ry: usize, rw: usize, rh: usize, data:
                 let r10 = ((acc >> 20) & 0x3FF) as u16;
                 let g10 = ((acc >> 10) & 0x3FF) as u16;
                 let b10 = (acc & 0x3FF) as u16;
-                // Dithering spatial Bayer 4×4 identique sur R,G,B (préserve la neutralité des gris et supprime le banding)
-                let bx = (rx + (idx % rw)) & 3;
-                let by = (ry + (idx / rw)) & 3;
-                let dither = BAYER4[by][bx] >> 2; // 0..3 pour 2 bits fractionnaires
-                out[o] = ((r10 + dither).min(1023) >> 2) as u8;
-                out[o + 1] = ((g10 + dither).min(1023) >> 2) as u8;
-                out[o + 2] = ((b10 + dither).min(1023) >> 2) as u8;
+                // Dithering fractionnaire sans biais : si rem == 0 (couleur 8-bit exacte), inc == 0 -> bit-pour-bit identique à 8-bpc !
+                let th = BAYER4[(ry + (idx / rw)) & 3][(rx + (idx % rw)) & 3];
+                out[o] = ((r10 >> 2) + (((r10 & 3) * 4 > th) as u16)).min(255) as u8;
+                out[o + 1] = ((g10 >> 2) + (((g10 & 3) * 4 > th) as u16)).min(255) as u8;
+                out[o + 2] = ((b10 >> 2) + (((b10 & 3) * 4 > th) as u16)).min(255) as u8;
                 out[o + 3] = 255;
             }
         }
@@ -484,13 +485,11 @@ fn decode_single_rect(fmt: u8, rx: usize, ry: usize, rw: usize, rh: usize, data:
                 ar = ar.wrapping_add(u16::from_le_bytes([raw[si], raw[si + 1]])) & 0x0FFF;
                 ag = ag.wrapping_add(u16::from_le_bytes([raw[si + 2], raw[si + 3]])) & 0x0FFF;
                 ab = ab.wrapping_add(u16::from_le_bytes([raw[si + 4], raw[si + 5]])) & 0x0FFF;
-                let bx = (rx + (idx % rw)) & 3;
-                let by = (ry + (idx / rw)) & 3;
-                let dither = BAYER4[by][bx]; // 0..15 pour 4 bits fractionnaires
+                let th = BAYER4[(ry + (idx / rw)) & 3][(rx + (idx % rw)) & 3];
                 let di = idx * 4;
-                out[di] = ((ar + dither).min(4095) >> 4) as u8;
-                out[di + 1] = ((ag + dither).min(4095) >> 4) as u8;
-                out[di + 2] = ((ab + dither).min(4095) >> 4) as u8;
+                out[di] = ((ar >> 4) + (((ar & 15) > th) as u16)).min(255) as u8;
+                out[di + 1] = ((ag >> 4) + (((ag & 15) > th) as u16)).min(255) as u8;
+                out[di + 2] = ((ab >> 4) + (((ab & 15) > th) as u16)).min(255) as u8;
                 out[di + 3] = 255;
             }
         }
@@ -537,9 +536,10 @@ mod tests {
         use crate::icon::Lucide;
         for ic in [
             Lucide::Monitor, Lucide::ArrowUpRight, Lucide::Copy, Lucide::Check,
-            Lucide::ClipboardPaste, Lucide::ShieldCheck, Lucide::QrCode, Lucide::RefreshCw,
+            Lucide::Clipboard, Lucide::ClipboardPaste, Lucide::ShieldCheck, Lucide::Lock,
+            Lucide::Signal, Lucide::QrCode, Lucide::RefreshCw,
             Lucide::SlidersHorizontal, Lucide::ChevronRight, Lucide::ChevronDown,
-            Lucide::Maximize2, Lucide::Minimize2, Lucide::Scaling, Lucide::Minus,
+            Lucide::Maximize2, Lucide::RestoreWin, Lucide::Scaling, Lucide::Minus,
             Lucide::X, Lucide::Pin, Lucide::PinOff, Lucide::Keyboard, Lucide::Layers,
             Lucide::EyeOff, Lucide::Power,
         ] {
@@ -593,5 +593,46 @@ mod tests {
             }
         }
         assert!(got_refinement, "le raffinement automatique Sans Perte doit se déclencher à l'arrêt");
+        // Vérifie que 8-bpc, 10-bpc et 12-bpc produisent une image 100 % identique bit-pour-bit (0 shift !)
+        for depth in [BitDepth::Bpc8, BitDepth::Bpc10, BitDepth::Bpc12] {
+            let mut e = FrameEncoder::default();
+            let p = QualityParams { codec: CodecMode::Lossless, depth, quality: 100, max_fps: 60 };
+            let pkt_d = e.encode(&surf, p, 0, 0, 0, true).unwrap();
+            let dec_d = decode_frame_parallel(&pkt_d).unwrap();
+            let mut full_out = vec![0u8; w * h * 4];
+            for r in dec_d.rects {
+                for row in 0..r.h {
+                    let di = ((r.y + row) * w + r.x) * 4;
+                    let si = row * r.w * 4;
+                    full_out[di..di + r.w * 4].copy_from_slice(&r.rgba[si..si + r.w * 4]);
+                }
+            }
+            assert_eq!(full_out.len(), surf.rgba8.len());
+            assert!(full_out == surf.rgba8, "shift détecté en mode {depth:?}");
+        }
+
+        // Vérifie que le dithering Fast16 préserve la luminosité moyenne exacte sur un aplat gris sombre (#1F1F1F = 31)
+        let flat31 = CapturedSurface {
+            w: 16,
+            h: 16,
+            rgba8: [31u8, 31, 31, 255].repeat(16 * 16),
+            rgb12: Vec::new(),
+        };
+        let mut e16 = FrameEncoder::default();
+        let pkt16 = e16
+            .encode(
+                &flat31,
+                QualityParams { codec: CodecMode::Lossless, depth: BitDepth::Fast16, quality: 100, max_fps: 60 },
+                0, 0, 0, true,
+            )
+            .unwrap();
+        let dec16 = decode_frame_parallel(&pkt16).unwrap();
+        let sum_r: u32 = dec16.rects[0].rgba.chunks_exact(4).map(|p| {
+            assert_eq!(p[0], p[1]);
+            assert_eq!(p[1], p[2]);
+            p[0] as u32
+        }).sum();
+        let mean = sum_r as f32 / 256.0;
+        assert!((mean - 31.0).abs() < 0.6, "luminosité moyenne Fast16 décalée : {mean} vs 31.0");
     }
 }

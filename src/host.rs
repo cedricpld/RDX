@@ -3,6 +3,7 @@
 //! parallèle Hybride 60/120 FPS et injection fidèle clavier (VK + ScanCode) / souris.
 use crate::{
     capture::{list_monitors, CapturedSurface, MultiCapturer},
+    clipboard::ClipboardSync,
     codec::FrameEncoder,
     config,
     net::{self, P2pLink},
@@ -49,9 +50,16 @@ impl Drop for HostHandle {
 pub fn spawn_background(initial_monitor: u8) -> Result<HostHandle> {
     let c = config::load();
     let signal = config::signal_server(&c);
-    let viewer_hex = config::get(&c, "viewer_key")
-        .map_err(|_| anyhow::anyhow!("Renseigne d'abord la clé publique du poste autorisé."))?;
-    let viewer_pub = config::parse_key32(&viewer_hex)?;
+    let peers = config::load_authorized_peers(&c);
+    let mut authorized_keys = Vec::new();
+    for p in &peers {
+        if let Ok(k) = config::parse_key32(&p.key) {
+            authorized_keys.push(k);
+        }
+    }
+    if authorized_keys.is_empty() {
+        bail!("Ajoute d'abord au moins un poste autorisé.");
+    }
     let (my_priv, my_pub, _) = config::ensure_identity()?;
     let totp_secret = config::load_secret("totp.secret")
         .map_err(|_| anyhow::anyhow!("Génère d'abord la clé 2FA (TOTP) sur ce poste."))?;
@@ -67,7 +75,7 @@ pub fn spawn_background(initial_monitor: u8) -> Result<HostHandle> {
 
     std::thread::spawn(move || {
         net::enable_high_precision_timer();
-        host_loop(&signal, &my_priv, &my_pub, &viewer_pub, &totp_secret, initial_monitor, &stop_w, &state_w);
+        host_loop(&signal, &my_priv, &my_pub, &authorized_keys, &totp_secret, initial_monitor, &stop_w, &state_w);
     });
 
     Ok(HostHandle { stop, state })
@@ -105,7 +113,7 @@ fn host_loop(
     signal: &str,
     my_priv: &[u8],
     my_pub: &[u8; 32],
-    viewer_pub: &[u8; 32],
+    authorized_viewers: &[[u8; 32]],
     totp_secret: &[u8],
     initial_monitor: u8,
     stop: &AtomicBool,
@@ -115,7 +123,7 @@ fn host_loop(
     let mut fails = 0u32;
 
     while !stop.load(Ordering::Relaxed) {
-        let res = net::wait_for_viewer(signal, my_priv, my_pub, viewer_pub, stop, |msg| {
+        let res = net::wait_for_viewer(signal, my_priv, my_pub, authorized_viewers, stop, |msg| {
             set_status(state, msg, false);
         });
         match res {
@@ -207,13 +215,16 @@ fn run_session(
     }
 
     let mut monitors = list_monitors().unwrap_or_default();
-    link.send_ctrl(encode_monitors(&monitors))?;
+    let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "rdx-host".into());
+    link.send_ctrl(encode_monitors_with_host(&hostname, &monitors))?;
 
     let mut cur_mon = initial_monitor;
     let mut qparams = QualityParams::default();
-    let mut cap = MultiCapturer::new(cur_mon, qparams.depth)?;
+    let mut cap: Option<MultiCapturer> = Some(MultiCapturer::new(cur_mon, qparams.depth)?);
     let mut surface = CapturedSurface::default();
     let mut encoder = FrameEncoder::default();
+    let mut clip_sync = ClipboardSync::default();
+    let mut last_clip_poll = Instant::now();
     let mut force_full = true;
     let mut had_recent_frame = false;
 
@@ -224,6 +235,7 @@ fn run_session(
     let mut next_frame_at = Instant::now();
 
     while !stop.load(Ordering::Relaxed) && link.telemetry.connected.load(Ordering::Relaxed) {
+        let desk = cap.as_ref().map(|c| c.desk).unwrap_or_default();
         // 1. Traitement immédiat de TOUS les messages clavier/souris/contrôle (zéro attente)
         let mut latest_mouse: Option<(u16, u16)> = None;
         while let Ok(ctrl) = link.rx_ctrl.try_recv() {
@@ -231,12 +243,17 @@ fn run_session(
                 Some(SELECT_MONITOR) if ctrl.len() >= 2 => {
                     let wanted = ctrl[1];
                     if wanted != cur_mon {
+                        // Libère impérativement l'ancienne duplication DXGI AVANT d'ouvrir Tous les écrans
+                        // (Windows interdit 2 IDXGIOutputDuplication simultanées sur la même sortie !)
+                        cap = None;
                         if let Ok(new_cap) = MultiCapturer::new(wanted, qparams.depth) {
                             cur_mon = new_cap.selection;
-                            cap = new_cap;
-                            encoder.reset();
-                            force_full = true;
+                            cap = Some(new_cap);
+                        } else if let Ok(fallback) = MultiCapturer::new(cur_mon, qparams.depth) {
+                            cap = Some(fallback);
                         }
+                        encoder.reset();
+                        force_full = true;
                     }
                 }
                 Some(SET_QUALITY) => {
@@ -246,9 +263,10 @@ fn run_session(
                         qparams = new_q;
                         if depth_changed {
                             let want_deep = matches!(qparams.depth, BitDepth::Bpc10 | BitDepth::Bpc12);
-                            if want_deep != cap.deep_mode {
+                            if cap.as_ref().map(|c| c.deep_mode) != Some(want_deep) {
+                                cap = None;
                                 if let Ok(new_cap) = MultiCapturer::new(cur_mon, qparams.depth) {
-                                    cap = new_cap;
+                                    cap = Some(new_cap);
                                 }
                             }
                         }
@@ -258,22 +276,32 @@ fn run_session(
                         }
                     }
                 }
+                Some(CLIP_TEXT | CLIP_IMAGE | CLIP_FILES) => {
+                    let _ = clip_sync.apply_remote_packet(&ctrl);
+                }
                 Some(MOUSE_MOVE) if ctrl.len() >= 5 => {
-                    // Coalescence des déplacements souris consécutifs, mais injection immédiate avant tout clic !
                     let nx = u16::from_le_bytes([ctrl[1], ctrl[2]]);
                     let ny = u16::from_le_bytes([ctrl[3], ctrl[4]]);
                     latest_mouse = Some((nx, ny));
                 }
                 _ => {
                     if let Some((nx, ny)) = latest_mouse.take() {
-                        inject_mouse_move(nx, ny, cap.desk);
+                        inject_mouse_move(nx, ny, desk);
                     }
-                    let _ = inject_input(&ctrl, cap.desk);
+                    let _ = inject_input(&ctrl, desk);
                 }
             }
         }
         if let Some((nx, ny)) = latest_mouse.take() {
-            inject_mouse_move(nx, ny, cap.desk);
+            inject_mouse_move(nx, ny, desk);
+        }
+
+        // 1b. Synchronisation presse-papiers sortante (Host -> Viewer) toutes les 260 ms
+        if last_clip_poll.elapsed() >= Duration::from_millis(260) {
+            if let Some(clip_pkt) = clip_sync.poll_local_change() {
+                let _ = link.send_ctrl(clip_pkt);
+            }
+            last_clip_poll = Instant::now();
         }
 
         // 2. Détection à chaud d'ajout/retrait/rotation d'écran
@@ -283,9 +311,10 @@ fn run_session(
                     || new_list.iter().zip(&monitors).any(|(a, b)| a.w != b.w || a.h != b.h || a.x != b.x || a.y != b.y);
                 if changed {
                     monitors = new_list;
-                    let _ = link.send_ctrl(encode_monitors(&monitors));
+                    let _ = link.send_ctrl(encode_monitors_with_host(&hostname, &monitors));
+                    cap = None;
                     if let Ok(new_cap) = MultiCapturer::new(cur_mon, qparams.depth) {
-                        cap = new_cap;
+                        cap = Some(new_cap);
                         encoder.reset();
                         force_full = true;
                     }
@@ -306,7 +335,6 @@ fn run_session(
             continue;
         }
 
-        // Si le réseau commence à charger, on abaisse temporairement la qualité DCT pour garder 60 FPS fluides !
         let mut effective_q = qparams;
         if in_flight > 220 && effective_q.codec != CodecMode::Lossless {
             effective_q.quality = effective_q.quality.saturating_sub(18).max(38);
@@ -314,13 +342,24 @@ fn run_session(
             effective_q.quality = effective_q.quality.saturating_sub(8).max(45);
         }
 
-        let grab_res = cap.frame(2, &mut surface);
+        let Some(ref mut c) = cap else {
+            std::thread::sleep(Duration::from_millis(80));
+            if let Ok(new_cap) = MultiCapturer::new(cur_mon, qparams.depth) {
+                cap = Some(new_cap);
+                encoder.reset();
+                force_full = true;
+            }
+            continue;
+        };
+
+        let grab_res = c.frame(2, &mut surface);
         let new_pixels = match grab_res {
             Ok(updated) => updated,
             Err(_) => {
+                cap = None;
                 std::thread::sleep(Duration::from_millis(80));
                 if let Ok(new_cap) = MultiCapturer::new(cur_mon, qparams.depth) {
-                    cap = new_cap;
+                    cap = Some(new_cap);
                     encoder.reset();
                     force_full = true;
                 }
@@ -328,8 +367,6 @@ fn run_session(
             }
         };
 
-        // En mode Hybride, même si aucun nouveau pixel n'a bougé sur ce tick,
-        // l'encodeur peut avoir des tuiles stabilisées à raffiner en Sans Perte !
         if !new_pixels && !force_full && !(qparams.codec == CodecMode::Hybrid && had_recent_frame) {
             continue;
         }
@@ -337,8 +374,8 @@ fn run_session(
         let frame_interval = Duration::from_micros(1_000_000 / (qparams.max_fps as u64).max(15));
         next_frame_at = Instant::now() + frame_interval;
 
-        let (cx, cy) = cap.cursor_norm();
-        if let Some(pkt) = encoder.encode(&surface, effective_q, cap.selection, cx, cy, force_full) {
+        let (cx, cy) = c.cursor_norm();
+        if let Some(pkt) = encoder.encode(&surface, effective_q, c.selection, cx, cy, force_full) {
             bytes += pkt.len();
             frames += 1;
             link.send_video(pkt)?;

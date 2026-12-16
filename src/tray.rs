@@ -1,7 +1,7 @@
 //! Icône dans la zone de notification Windows (System Tray) sans droits admin.
-//! Permet de laisser le poste école en veille discrète et de rouvrir ou quitter RDX en un clic.
+//! Menu clic droit sobre et complet (sans répétition de « RDX »).
 use crate::icon;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use std::sync::Arc;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -13,14 +13,29 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_TRAY: u32 = WM_USER + 42;
 const ID_OPEN: usize = 1001;
-const ID_QUIT: usize = 1002;
+const ID_TOGGLE_HOST: usize = 1002;
+const ID_COPY_KEY: usize = 1003;
+const ID_QUIT: usize = 1004;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    None = 0,
+    Restore = 1,
+    ToggleHost = 2,
+    CopyKey = 3,
+    Quit = 4,
+}
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
-static WANT_RESTORE: AtomicBool = AtomicBool::new(false);
-static WANT_QUIT: AtomicBool = AtomicBool::new(false);
+static HOST_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PENDING_ACTION: AtomicU8 = AtomicU8::new(0);
 
 pub fn register_main_hwnd(hwnd: isize) {
     MAIN_HWND.store(hwnd, Ordering::Relaxed);
+}
+
+pub fn set_host_active(active: bool) {
+    HOST_ACTIVE.store(active, Ordering::Relaxed);
 }
 
 pub fn hide_main_window() {
@@ -44,12 +59,14 @@ pub fn restore_main_window() {
     }
 }
 
-pub fn take_restore_request() -> bool {
-    WANT_RESTORE.swap(false, Ordering::Relaxed)
-}
-
-pub fn take_quit_request() -> bool {
-    WANT_QUIT.swap(false, Ordering::Relaxed)
+pub fn take_action() -> TrayAction {
+    match PENDING_ACTION.swap(0, Ordering::Relaxed) {
+        1 => TrayAction::Restore,
+        2 => TrayAction::ToggleHost,
+        3 => TrayAction::CopyKey,
+        4 => TrayAction::Quit,
+        _ => TrayAction::None,
+    }
 }
 
 pub struct TrayGuard {
@@ -135,13 +152,21 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         WM_TRAY => {
             let ev = (lp.0 & 0xFFFF) as u32;
             if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
-                WANT_RESTORE.store(true, Ordering::Relaxed);
+                PENDING_ACTION.store(TrayAction::Restore as u8, Ordering::Relaxed);
                 restore_main_window();
             } else if ev == WM_RBUTTONUP {
                 if let Ok(menu) = CreatePopupMenu() {
-                    let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, PCWSTR(w!("Ouvrir RDX").as_ptr()));
+                    let toggle_lbl = if HOST_ACTIVE.load(Ordering::Relaxed) {
+                        w!("Arrêter le partage")
+                    } else {
+                        w!("Activer le partage")
+                    };
+                    let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, PCWSTR(w!("Ouvrir").as_ptr()));
+                    let _ = AppendMenuW(menu, MF_STRING, ID_TOGGLE_HOST, PCWSTR(toggle_lbl.as_ptr()));
+                    let _ = AppendMenuW(menu, MF_STRING, ID_COPY_KEY, PCWSTR(w!("Copier ma clé publique").as_ptr()));
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                    let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, PCWSTR(w!("Quitter RDX").as_ptr()));
+                    let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, PCWSTR(w!("Quitter").as_ptr()));
+
                     let mut pt = POINT::default();
                     let _ = GetCursorPos(&mut pt);
                     let _ = SetForegroundWindow(hwnd);
@@ -155,12 +180,22 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                         None,
                     );
                     let _ = DestroyMenu(menu);
-                    if cmd.0 as usize == ID_OPEN {
-                        WANT_RESTORE.store(true, Ordering::Relaxed);
-                        restore_main_window();
-                    } else if cmd.0 as usize == ID_QUIT {
-                        WANT_QUIT.store(true, Ordering::Relaxed);
-                        restore_main_window();
+                    match cmd.0 as usize {
+                        ID_OPEN => {
+                            PENDING_ACTION.store(TrayAction::Restore as u8, Ordering::Relaxed);
+                            restore_main_window();
+                        }
+                        ID_TOGGLE_HOST => {
+                            PENDING_ACTION.store(TrayAction::ToggleHost as u8, Ordering::Relaxed);
+                        }
+                        ID_COPY_KEY => {
+                            PENDING_ACTION.store(TrayAction::CopyKey as u8, Ordering::Relaxed);
+                        }
+                        ID_QUIT => {
+                            PENDING_ACTION.store(TrayAction::Quit as u8, Ordering::Relaxed);
+                            restore_main_window();
+                        }
+                        _ => {}
                     }
                 }
             }

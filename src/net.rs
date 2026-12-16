@@ -446,13 +446,13 @@ fn initiator_punch_and_handshake(
     bail!("Échec du hole punching UDP vers le poste distant (délai dépassé).")
 }
 
-/// Côté Host : maintient l'enregistrement sur `rdx-signal` et attend un Viewer autorisé.
+/// Côté Host : maintient l'enregistrement sur `rdx-signal` et attend l'un des Viewers autorisés.
 /// Retourne `Ok(None)` si `stop` est activé pendant l'attente.
 pub fn wait_for_viewer(
     signal_host: &str,
     my_priv: &[u8],
     my_pub: &[u8; 32],
-    viewer_pub: &[u8; 32],
+    authorized_viewers: &[[u8; 32]],
     stop: &AtomicBool,
     on_status: impl Fn(&str),
 ) -> Result<Option<P2pLink>> {
@@ -460,7 +460,7 @@ pub fn wait_for_viewer(
     if let Some(bind_str) = signal_host.strip_prefix("direct:") {
         let sock = UdpSocket::bind(bind_str)?;
         on_status(&format!("Écoute UDP directe sur {bind_str}…"));
-        return responder_handshake(sock, Vec::new(), None, my_priv, viewer_pub, stop);
+        return responder_handshake(sock, Vec::new(), None, my_priv, authorized_viewers, stop);
     }
 
     let signal = resolve_v4(signal_host)?;
@@ -518,7 +518,7 @@ pub fn wait_for_viewer(
                 push_unique(&mut cands, decode_ep4(&buf[40..46]));
                 push_unique(&mut cands, decode_ep4(&buf[34..40]));
                 on_status("Pair détecté — hole punching UDP…");
-                if let Ok(Some(link)) = responder_handshake(sock.try_clone()?, cands, Some(signal), my_priv, viewer_pub, stop) {
+                if let Ok(Some(link)) = responder_handshake(sock.try_clone()?, cands, Some(signal), my_priv, authorized_viewers, stop) {
                     return Ok(Some(link));
                 }
                 sock.set_read_timeout(Some(Duration::from_millis(400)))?;
@@ -537,7 +537,7 @@ pub fn wait_for_viewer(
                 }
                 push_unique(&mut cands, obs);
                 on_status("Pair détecté — hole punching UDP…");
-                if let Ok(Some(link)) = responder_handshake(sock.try_clone()?, cands, None, my_priv, viewer_pub, stop) {
+                if let Ok(Some(link)) = responder_handshake(sock.try_clone()?, cands, None, my_priv, authorized_viewers, stop) {
                     return Ok(Some(link));
                 }
                 sock.set_read_timeout(Some(Duration::from_millis(400)))?;
@@ -549,9 +549,9 @@ pub fn wait_for_viewer(
         // Si un paquet direct ou relayé RDXH\x01 arrive avant le signal PEER
         let (pkt, via_relay) = unwrap_incoming(&buf[..n], src, Some(signal));
         if pkt.starts_with(b"RDXH\x01") && pkt.len() > 5 {
-            if let Ok((transport, msg2)) = try_respond_noise(my_priv, viewer_pub, &pkt[5..]) {
+            if let Ok((transport, msg2, matched_key)) = try_respond_noise_any(my_priv, authorized_viewers, &pkt[5..]) {
                 let chosen = if via_relay {
-                    PathTarget::Relay { signal, peer_key: *viewer_pub }
+                    PathTarget::Relay { signal, peer_key: matched_key }
                 } else {
                     PathTarget::Direct(src)
                 };
@@ -562,6 +562,19 @@ pub fn wait_for_viewer(
         }
     }
     Ok(None)
+}
+
+fn try_respond_noise_any(
+    my_priv: &[u8],
+    authorized_viewers: &[[u8; 32]],
+    msg1: &[u8],
+) -> Result<(StatelessTransportState, Vec<u8>, [u8; 32])> {
+    for &viewer_pub in authorized_viewers {
+        if let Ok((t, wire)) = try_respond_noise(my_priv, &viewer_pub, msg1) {
+            return Ok((t, wire, viewer_pub));
+        }
+    }
+    bail!("pair non autorisé")
 }
 
 fn try_respond_noise(my_priv: &[u8], viewer_pub: &[u8; 32], msg1: &[u8]) -> Result<(StatelessTransportState, Vec<u8>)> {
@@ -586,7 +599,7 @@ fn responder_handshake(
     candidates: Vec<SocketAddr>,
     signal_relay: Option<SocketAddr>,
     my_priv: &[u8],
-    viewer_pub: &[u8; 32],
+    authorized_viewers: &[[u8; 32]],
     stop: &AtomicBool,
 ) -> Result<Option<P2pLink>> {
     sock.set_read_timeout(Some(Duration::from_millis(85)))?;
@@ -603,9 +616,9 @@ fn responder_handshake(
             if pkt.starts_with(b"RDXP\x01") && !via_relay {
                 let _ = sock.send_to(b"RDXP\x02", src);
             } else if pkt.starts_with(b"RDXH\x01") && pkt.len() > 5 {
-                if let Ok((transport, msg2)) = try_respond_noise(my_priv, viewer_pub, &pkt[5..]) {
+                if let Ok((transport, msg2, matched_key)) = try_respond_noise_any(my_priv, authorized_viewers, &pkt[5..]) {
                     let chosen = if via_relay {
-                        PathTarget::Relay { signal: signal_relay.unwrap(), peer_key: *viewer_pub }
+                        PathTarget::Relay { signal: signal_relay.unwrap(), peer_key: matched_key }
                     } else {
                         PathTarget::Direct(src)
                     };
@@ -1085,7 +1098,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_h = stop.clone();
         let handle = std::thread::spawn(move || {
-            wait_for_viewer("direct:127.0.0.1:47899", &h_priv, &h_pub, &v_pub, &stop_h, |_| {})
+            wait_for_viewer("direct:127.0.0.1:47899", &h_priv, &h_pub, &[v_pub], &stop_h, |_| {})
                 .unwrap()
                 .unwrap()
         });
@@ -1138,7 +1151,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_h = stop.clone();
         let handle = std::thread::spawn(move || {
-            wait_for_viewer("127.0.0.1:47898", &h_priv, &h_pub, &v_pub, &stop_h, |_| {})
+            wait_for_viewer("127.0.0.1:47898", &h_priv, &h_pub, &[v_pub], &stop_h, |_| {})
                 .unwrap()
                 .unwrap()
         });
