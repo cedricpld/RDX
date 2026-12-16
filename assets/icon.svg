@@ -1,20 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
   <defs>
-    <linearGradient id="ringA" x1="32" y1="48" x2="180" y2="208" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F1F5F9"/>
-      <stop offset="100%" stop-color="#94A3B8"/>
+    <linearGradient id="v15_back" x1="14" y1="20" x2="88" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#1E293B"/>
     </linearGradient>
-    <linearGradient id="ringB" x1="88" y1="48" x2="228" y2="208" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#7DD3FC"/>
-      <stop offset="55%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#2563EB"/>
+    <linearGradient id="v15_front" x1="36" y1="42" x2="114" y2="106" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60CDFF"/>
+      <stop offset="100%" stop-color="#0078D4"/>
     </linearGradient>
   </defs>
-
-  <!-- Forme libre sans boîte carrée : deux portails circulaires entrelacés (pont P2P) -->
-  <path d="M138 78A58 58 0 1 0 138 178" stroke="url(#ringA)" stroke-width="26" stroke-linecap="round"/>
-  <path d="M118 178A58 58 0 1 0 118 78" stroke="url(#ringB)" stroke-width="26" stroke-linecap="round"/>
-
-  <!-- Point de jonction central net -->
-  <circle cx="128" cy="128" r="14" fill="#FFFFFF"/>
+  <!-- Variante de la 6 la plus épurée : 2 écrans + curseur blanc net -->
+  <rect x="14" y="18" width="78" height="56" rx="9" fill="url(#v15_back)"/>
+  <rect x="14.5" y="18.5" width="77" height="55" rx="8.5" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <rect x="32" y="38" width="84" height="66" rx="11" fill="#000000" fill-opacity="0.30"/>
+  <rect x="36" y="42" width="78" height="58" rx="9" fill="url(#v15_front)"/>
+  <rect x="36.5" y="42.5" width="77" height="57" rx="8.5" stroke="#FFFFFF" stroke-opacity="0.30"/>
+  <rect x="63" y="104" width="24" height="4" rx="2" fill="#94A3B8"/>
+  <!-- Curseur net -->
+  <path d="M64 56L90 72L77 76L72 89L64 56Z" fill="#FFFFFF"/>
 </svg>

@@ -60,11 +60,11 @@ enum ScaleMode {
 }
 
 impl ScaleMode {
-    fn label(self) -> &'static str {
+    fn label_tr(self, en: bool) -> &'static str {
         match self {
-            ScaleMode::Fit => "Ajuster (ratio)",
+            ScaleMode::Fit => tr(en, "Ajuster (ratio)", "Fit (ratio)"),
             ScaleMode::Native1To1 => "Pixel 1:1",
-            ScaleMode::Fill => "Remplir",
+            ScaleMode::Fill => tr(en, "Remplir", "Fill"),
         }
     }
 }
@@ -788,7 +788,7 @@ impl RdxApp {
                     painter.text(
                         avail.center(),
                         Align2::CENTER_CENTER,
-                        "Connexion établie…",
+                        tr(self.lang_en, "Connexion établie…", "Connected…"),
                         FontId::proportional(13.5),
                         W_SUBTEXT,
                     );
@@ -841,6 +841,7 @@ impl RdxApp {
                         (String::new(), 0, 0, 0.0, false, Vec::new())
                     };
 
+                    let en = self.lang_en;
                     // Groupe gauche : [Pin] [Sécurité+Signal fusionnés] [Écran?] [Réglages]
                     let btn_sz = Vec2::new(34.0, bar_h - 2.0);
                     let mut lx = rect.left() + 1.0;
@@ -856,7 +857,11 @@ impl RdxApp {
                         self.bar_pinned,
                         false,
                         true,
-                        if self.bar_pinned { "Masquer automatiquement la barre" } else { "Épingler la barre de connexion" },
+                        if self.bar_pinned {
+                            tr(en, "Masquer automatiquement la barre", "Auto-hide connection bar")
+                        } else {
+                            tr(en, "Épingler la barre de connexion", "Pin connection bar")
+                        },
                     ) {
                         self.bar_pinned = !self.bar_pinned;
                     }
@@ -864,16 +869,22 @@ impl RdxApp {
 
                     // 2. Sécurité + Qualité réseau fusionnés sur une seule icône informative
                     let r_sig = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
-                    let mode_str = if is_relay { "Relais chiffré E2EE" } else { "P2P Direct" };
+                    let mode_str = if is_relay {
+                        tr(en, "Relais chiffré E2EE", "E2EE encrypted relay")
+                    } else {
+                        tr(en, "P2P Direct", "Direct P2P")
+                    };
                     let (hook_ok, hook_hits, hook_swallowed, hook_diag) = viewer::hook_stats();
                     let hook_str = if hook_ok {
-                        format!("Actif ({hook_swallowed}/{hook_hits} · d={hook_diag})")
+                        format!("{} ({hook_swallowed}/{hook_hits} · d={hook_diag})", tr(en, "Actif", "Active"))
                     } else {
-                        format!("Secours WndProc (d={hook_diag})")
+                        format!("{} (d={hook_diag})", tr(en, "Secours WndProc", "Fallback WndProc"))
                     };
-                    let sig_tip = format!(
-                        "Chiffrement Noise_KK + 2FA vérifiée\n{mode_str} · {rtt} ms · {fps} FPS · {mbps:.1} Mbit/s\nHook clavier : {hook_str}"
-                    );
+                    let sig_tip = if en {
+                        format!("Noise_KK encryption + 2FA verified\n{mode_str} · {rtt} ms · {fps} FPS · {mbps:.1} Mbps\nKeyboard hook: {hook_str}")
+                    } else {
+                        format!("Chiffrement Noise_KK + 2FA vérifiée\n{mode_str} · {rtt} ms · {fps} FPS · {mbps:.1} Mbit/s\nHook clavier : {hook_str}")
+                    };
                     let _ = rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_sig, Lucide::Signal, false, false, false, &sig_tip);
                     lx += 34.0;
 
@@ -881,7 +892,9 @@ impl RdxApp {
                     if mons.len() > 1 {
                         let r_mon = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
                         let cur_mon_tip = if cur_mon_sel == MON_ALL {
-                            "Affichage : Tous les écrans (cliquer pour Écran 1)".to_string()
+                            tr(en, "Affichage : Tous les écrans (cliquer pour Écran 1)", "Display: All monitors (click for Display 1)").to_string()
+                        } else if en {
+                            format!("Display: Monitor {} (click to switch)", cur_mon_sel + 1)
                         } else {
                             format!("Affichage : Écran {} (cliquer pour changer d'écran)", cur_mon_sel + 1)
                         };
@@ -909,7 +922,7 @@ impl RdxApp {
                         self.show_flyout_settings,
                         false,
                         false,
-                        "Réglages d'affichage, couleur, presse-papiers et clavier",
+                        tr(en, "Réglages d'affichage, couleur, presse-papiers et clavier", "Display, color, clipboard and keyboard settings"),
                     ) {
                         self.show_flyout_settings = !self.show_flyout_settings;
                     }
@@ -968,7 +981,7 @@ impl RdxApp {
 
                     // Groupe droite : [—] [❐] [✕]
                     let r_close = Rect::from_min_size(Pos2::new(rect.right() - 38.0, rect.top() + 1.0), Vec2::new(37.0, bar_h - 2.0));
-                    if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_close, Lucide::X, false, true, false, "Déconnecter la session") {
+                    if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_close, Lucide::X, false, true, false, tr(en, "Déconnecter la session", "Disconnect session")) {
                         want_disconnect = true;
                     }
 
@@ -983,13 +996,13 @@ impl RdxApp {
                         false,
                         false,
                         false,
-                        "Basculer plein écran / fenêtre (Ctrl+Alt+Pause ou Ctrl+Alt+F11)",
+                        tr(en, "Basculer plein écran / fenêtre (Ctrl+Alt+Pause ou Ctrl+Alt+F11)", "Toggle fullscreen / window (Ctrl+Alt+Pause or Ctrl+Alt+F11)"),
                     ) {
                         want_toggle_fs = true;
                     }
 
                     let r_min = Rect::from_min_size(Pos2::new(rect.right() - 110.0, rect.top() + 1.0), Vec2::new(36.0, bar_h - 2.0));
-                    if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_min, Lucide::Minus, false, false, false, "Réduire") {
+                    if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_min, Lucide::Minus, false, false, false, tr(en, "Réduire", "Minimize")) {
                         want_minimize = true;
                     }
                 });
@@ -1030,6 +1043,7 @@ impl RdxApp {
                         .rounding(Rounding::same(8.0))
                         .inner_margin(Margin::same(14.0))
                         .show(ui, |ui| {
+                            let en = self.lang_en;
                             let inner_w = fly_w - 28.0;
                             ui.set_width(inner_w);
                             ui.spacing_mut().item_spacing.y = 8.0;
@@ -1038,21 +1052,22 @@ impl RdxApp {
                             if let Some(ref sess) = self.session {
                                 let mons = sess.monitors.lock().unwrap().clone();
                                 if !mons.is_empty() {
-                                    ui.label(RichText::new("Écran distant").size(11.5).color(W_SUBTEXT));
+                                    ui.label(RichText::new(tr(en, "Écran distant", "Remote display")).size(11.5).color(W_SUBTEXT));
                                     let total_btns = mons.len() + usize::from(mons.len() > 1);
                                     let bw = (inner_w - 6.0 * (total_btns.saturating_sub(1) as f32)) / total_btns.max(1) as f32;
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
                                         for m in &mons {
-                                            if pill_chip_fixed(ui, &format!("Écran {}", m.id + 1), cur_mon_sel == m.id, bw)
-                                                .on_hover_text(m.detail_label())
+                                            let mlbl = if en { format!("Display {}", m.id + 1) } else { format!("Écran {}", m.id + 1) };
+                                            if pill_chip_fixed(ui, &mlbl, cur_mon_sel == m.id, bw)
+                                                .on_hover_text(m.detail_label_tr(en))
                                                 .clicked()
                                             {
                                                 let _ = sess.sender.send_ctrl(vec![SELECT_MONITOR, m.id]);
                                             }
                                         }
                                         if mons.len() > 1
-                                            && pill_chip_fixed(ui, "Tous", cur_mon_sel == MON_ALL, bw).clicked()
+                                            && pill_chip_fixed(ui, tr(en, "Tous", "All"), cur_mon_sel == MON_ALL, bw).clicked()
                                         {
                                             let _ = sess.sender.send_ctrl(vec![SELECT_MONITOR, MON_ALL]);
                                         }
@@ -1066,8 +1081,8 @@ impl RdxApp {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 for m in [CodecMode::Hybrid, CodecMode::Dct444, CodecMode::Dct420, CodecMode::Lossless] {
-                                    if pill_chip_fixed(ui, m.short_label(), self.qparams.codec == m, w4)
-                                        .on_hover_text(m.label())
+                                    if pill_chip_fixed(ui, m.short_label_tr(en), self.qparams.codec == m, w4)
+                                        .on_hover_text(m.label_tr(en))
                                         .clicked()
                                     {
                                         self.qparams.codec = m;
@@ -1077,12 +1092,12 @@ impl RdxApp {
                             });
 
                             // Profondeur couleur (4 boutons égaux pleine largeur)
-                            ui.label(RichText::new("Profondeur couleur").size(11.5).color(W_SUBTEXT));
+                            ui.label(RichText::new(tr(en, "Profondeur couleur", "Color depth")).size(11.5).color(W_SUBTEXT));
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 for d in [BitDepth::Bpc8, BitDepth::Bpc10, BitDepth::Bpc12, BitDepth::Fast16] {
                                     if pill_chip_fixed(ui, d.short_label(), self.qparams.depth == d, w4)
-                                        .on_hover_text(d.label())
+                                        .on_hover_text(d.label_tr(en))
                                         .clicked()
                                     {
                                         self.qparams.depth = d;
@@ -1093,7 +1108,7 @@ impl RdxApp {
 
                             if self.qparams.codec != CodecMode::Lossless {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("Qualité").size(11.5).color(W_SUBTEXT));
+                                    ui.label(RichText::new(tr(en, "Qualité", "Quality")).size(11.5).color(W_SUBTEXT));
                                     ui.spacing_mut().slider_width = (inner_w - 118.0).max(120.0);
                                     let mut qv = self.qparams.quality as f32;
                                     if ui.add(egui::Slider::new(&mut qv, 35.0..=100.0).fixed_decimals(0).suffix(" %")).changed() {
@@ -1104,12 +1119,12 @@ impl RdxApp {
                             }
 
                             // Mise à l'échelle (3 boutons égaux pleine largeur)
-                            ui.label(RichText::new("Mise à l'échelle").size(11.5).color(W_SUBTEXT));
+                            ui.label(RichText::new(tr(en, "Mise à l'échelle", "Scaling")).size(11.5).color(W_SUBTEXT));
                             let w3 = (inner_w - 12.0) / 3.0;
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 for sm in [ScaleMode::Fit, ScaleMode::Native1To1, ScaleMode::Fill] {
-                                    if pill_chip_fixed(ui, sm.label(), self.scale_mode == sm, w3).clicked() {
+                                    if pill_chip_fixed(ui, sm.label_tr(en), self.scale_mode == sm, w3).clicked() {
                                         self.scale_mode = sm;
                                     }
                                 }
@@ -1118,7 +1133,7 @@ impl RdxApp {
                             ui.separator();
 
                             let mut kb_changed = false;
-                            compact_toggle_line(ui, "Rediriger tous les raccourcis (Win, Alt+Tab…)", &mut self.capture_sys_keys, &mut kb_changed);
+                            compact_toggle_line(ui, tr(en, "Rediriger tous les raccourcis (Win, Alt+Tab…)", "Capture system shortcuts (Win, Alt+Tab…)"), &mut self.capture_sys_keys, &mut kb_changed);
                             if kb_changed {
                                 let snd = self.session.as_ref().map(|s| s.sender.clone());
                                 viewer::set_session_keyboard(true, self.capture_sys_keys, snd);
@@ -1126,13 +1141,13 @@ impl RdxApp {
                             }
 
                             let mut cur_changed = false;
-                            compact_toggle_line(ui, "Afficher le repère curseur distant", &mut self.show_remote_cursor, &mut cur_changed);
+                            compact_toggle_line(ui, tr(en, "Afficher le repère curseur distant", "Show remote cursor dot"), &mut self.show_remote_cursor, &mut cur_changed);
                             if cur_changed {
                                 self.persist_conf();
                             }
 
                             let mut clip_changed = false;
-                            compact_toggle_line(ui, "Presse-papiers partagé (texte, images, fichiers)", &mut self.clipboard_sync, &mut clip_changed);
+                            compact_toggle_line(ui, tr(en, "Presse-papiers partagé (texte, images, fichiers)", "Shared clipboard (text, images, files)"), &mut self.clipboard_sync, &mut clip_changed);
                             if clip_changed {
                                 if let Some(ref sess) = self.session {
                                     sess.clipboard_enabled.store(self.clipboard_sync, Ordering::Relaxed);
@@ -1144,12 +1159,12 @@ impl RdxApp {
                             let w2 = (inner_w - 6.0) / 2.0;
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                if pill_chip_fixed(ui, "Touche Windows", false, w2).clicked() {
+                                if pill_chip_fixed(ui, tr(en, "Touche Windows", "Windows Key"), false, w2).clicked() {
                                     if let Some(ref sess) = self.session {
                                         viewer::send_win_key(&sess.sender);
                                     }
                                 }
-                                if pill_chip_fixed(ui, "Bureau distant (Win+D)", false, w2).clicked() {
+                                if pill_chip_fixed(ui, tr(en, "Bureau distant (Win+D)", "Show Desktop (Win+D)"), false, w2).clicked() {
                                     if let Some(ref sess) = self.session {
                                         viewer::send_show_desktop(&sess.sender);
                                     }
@@ -1607,7 +1622,7 @@ impl RdxApp {
             );
             if save_now {
                 let name = if self.new_remote_name.trim().is_empty() {
-                    format!("Poste {}", self.saved_remotes.len() + 1)
+                    format!("{} {}", tr(en, "Poste", "PC"), self.saved_remotes.len() + 1)
                 } else {
                     self.new_remote_name.trim().to_string()
                 };
@@ -1662,7 +1677,7 @@ impl RdxApp {
         if let Some(ref job) = self.connect_job {
             let st = match &*job.lock().unwrap() {
                 ConnectJob::Running(s) => s.clone(),
-                _ => "Connexion…".into(),
+                _ => tr(en, "Connexion…", "Connecting…").into(),
             };
             ui.add_space(6.0);
             info_bar(ui, st.as_str(), false);
@@ -1724,6 +1739,7 @@ impl RdxApp {
     }
 
     fn page_host(&mut self, ctx: &egui::Context, ui: &mut Ui) {
+        let en = self.lang_en;
         let (active, status_line, in_sess, stats_txt) = if let Some(ref h) = self.host_handle {
             let st = h.state.lock().unwrap().clone();
             let extra = if st.in_session {
@@ -1735,7 +1751,7 @@ impl RdxApp {
         } else {
             (
                 false,
-                "Ce poste n'accepte aucune connexion entrante pour le moment".into(),
+                tr(en, "Ce poste n'accepte aucune connexion entrante pour le moment", "This PC is not accepting incoming connections right now").into(),
                 false,
                 false,
             )
@@ -1752,11 +1768,11 @@ impl RdxApp {
             "host_power_row",
             Lucide::Power,
             if in_sess {
-                "Session distante en cours"
+                tr(en, "Session distante en cours", "Remote session active")
             } else if active {
-                "Partage P2P actif"
+                tr(en, "Partage P2P actif", "P2P sharing active")
             } else {
-                "Autoriser le contrôle à distance de ce poste"
+                tr(en, "Autoriser le contrôle à distance de ce poste", "Allow remote control of this PC")
             },
             &status_line,
             if active { 210.0 } else { 132.0 },
@@ -1764,15 +1780,15 @@ impl RdxApp {
                 if active {
                     let tray_r = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(112.0, 30.0));
                     let stop_r = Rect::from_min_size(Pos2::new(r.right() - 90.0, r.center().y - 15.0), Vec2::new(90.0, 30.0));
-                    if win11_neutral_btn_rect(ui, ctx, icons, tray_r, Some(Lucide::EyeOff), "En Tray") {
+                    if win11_neutral_btn_rect(ui, ctx, icons, tray_r, Some(Lucide::EyeOff), tr(en, "En Tray", "To Tray")) {
                         hide_tray = true;
                     }
-                    if win11_neutral_btn_rect(ui, ctx, icons, stop_r, None, "Arrêter") {
+                    if win11_neutral_btn_rect(ui, ctx, icons, stop_r, None, tr(en, "Arrêter", "Stop")) {
                         toggle_host = true;
                     }
                 } else {
                     let start_r = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 16.0), Vec2::new(r.width(), 32.0));
-                    if win11_accent_btn_rect(ui, ctx, start_r, "Activer", true) {
+                    if win11_accent_btn_rect(ui, ctx, start_r, tr(en, "Activer", "Enable"), true) {
                         toggle_host = true;
                     }
                 }
@@ -1796,7 +1812,7 @@ impl RdxApp {
         }
 
         ui.add_space(16.0);
-        section_label(ui, "Appairage & Double authentification");
+        section_label(ui, tr(en, "Appairage & Double authentification", "Pairing & Two-Factor Auth"));
 
         // 1. Clé de ce poste
         let my_short = short_hex(&self.my_key);
@@ -1808,15 +1824,15 @@ impl RdxApp {
             &mut self.icons,
             "host_my_key",
             Lucide::Monitor,
-            "Clé publique de ce poste",
+            tr(en, "Clé publique de ce poste", "This PC's public key"),
             &my_short,
             102.0,
             |ui, icons, r| {
                 let br = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
                 let (ic, lbl) = if copied_h {
-                    (Lucide::Check, "Copiée")
+                    (Lucide::Check, tr(en, "Copiée", "Copied"))
                 } else {
-                    (Lucide::Copy, "Copier")
+                    (Lucide::Copy, tr(en, "Copier", "Copy"))
                 };
                 if win11_neutral_btn_rect(ui, ctx, icons, br, Some(ic), lbl) {
                     copy_h = true;
@@ -1846,7 +1862,7 @@ impl RdxApp {
                 92.0,
                 |ui, icons, r| {
                     let br = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
-                    if win11_neutral_btn_rect(ui, ctx, icons, br, Some(Lucide::X), "Retirer") {
+                    if win11_neutral_btn_rect(ui, ctx, icons, br, Some(Lucide::X), tr(en, "Retirer", "Remove")) {
                         remove_idx = Some(idx);
                     }
                 },
@@ -1882,7 +1898,7 @@ impl RdxApp {
             ui.painter().text(
                 Pos2::new(rect.left() + 46.0, rect.top() + 23.0),
                 Align2::LEFT_CENTER,
-                "Ajouter un poste autorisé",
+                tr(en, "Ajouter un poste autorisé", "Add authorized PC"),
                 FontId::proportional(13.2),
                 W_TEXT,
             );
@@ -1907,20 +1923,20 @@ impl RdxApp {
                 name_r,
                 egui::TextEdit::singleline(&mut self.new_peer_name)
                     .font(FontId::proportional(12.2))
-                    .hint_text(RichText::new("Nom (ex. Maison)").color(W_DIM))
+                    .hint_text(RichText::new(tr(en, "Nom (ex. Maison)", "Name (e.g. Home)")).color(W_DIM))
                     .margin(Margin::symmetric(8.0, 6.0)),
             );
             child.put(
                 key_r,
                 egui::TextEdit::singleline(&mut self.new_peer_key)
                     .font(FontId::proportional(12.2))
-                    .hint_text(RichText::new("Clé publique (64 car.)").color(W_DIM))
+                    .hint_text(RichText::new(tr(en, "Clé publique (64 car.)", "Public key (64 chars)")).color(W_DIM))
                     .margin(Margin::symmetric(8.0, 6.0)),
             );
-            if win11_neutral_btn_rect(&mut child, ctx, &mut self.icons, paste_r, Some(Lucide::ClipboardPaste), "Coller") {
+            if win11_neutral_btn_rect(&mut child, ctx, &mut self.icons, paste_r, Some(Lucide::ClipboardPaste), tr(en, "Coller", "Paste")) {
                 do_paste = true;
             }
-            if win11_accent_btn_rect(&mut child, ctx, add_r, "Ajouter", key_ok) {
+            if win11_accent_btn_rect(&mut child, ctx, add_r, tr(en, "Ajouter", "Add"), key_ok) {
                 do_add = true;
             }
             if do_paste {
@@ -1932,7 +1948,7 @@ impl RdxApp {
                 let k = self.new_peer_key.trim().to_string();
                 if !self.authorized_peers.iter().any(|p| p.key == k) {
                     let name = if self.new_peer_name.trim().is_empty() {
-                        format!("Poste {}", self.authorized_peers.len() + 1)
+                        format!("{} {}", tr(en, "Poste", "PC"), self.authorized_peers.len() + 1)
                     } else {
                         self.new_peer_name.trim().to_string()
                     };
@@ -1959,27 +1975,27 @@ impl RdxApp {
             &mut self.icons,
             "host_totp_cfg",
             Lucide::ShieldCheck,
-            "Double authentification (TOTP)",
+            tr(en, "Double authentification (TOTP)", "Two-factor auth (TOTP)"),
             if has_totp {
-                "Configurée — exigée à chaque ouverture de session"
+                tr(en, "Configurée — exigée à chaque ouverture de session", "Configured — required on every new session")
             } else {
-                "Non configurée — génère une clé 2FA avant d'activer le partage"
+                tr(en, "Non configurée — génère une clé 2FA avant d'activer le partage", "Not configured — generate a 2FA key before sharing")
             },
             if has_totp { 196.0 } else { 136.0 },
             |ui, icons, r| {
                 if has_totp {
                     let regen_r = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(90.0, 30.0));
                     let qr_r = Rect::from_min_size(Pos2::new(r.right() - 98.0, r.center().y - 15.0), Vec2::new(98.0, 30.0));
-                    if win11_neutral_btn_rect(ui, ctx, icons, regen_r, Some(Lucide::RefreshCw), "Nouveau") {
+                    if win11_neutral_btn_rect(ui, ctx, icons, regen_r, Some(Lucide::RefreshCw), tr(en, "Nouveau", "New")) {
                         regen_totp = true;
                     }
-                    let qlbl = if self.show_qr { "Masquer" } else { "QR Code" };
+                    let qlbl = if self.show_qr { tr(en, "Masquer", "Hide") } else { "QR Code" };
                     if win11_neutral_btn_rect(ui, ctx, icons, qr_r, Some(Lucide::QrCode), qlbl) {
                         toggle_qr = true;
                     }
                 } else {
                     let gen_r = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 16.0), Vec2::new(r.width(), 32.0));
-                    if win11_accent_btn_rect(ui, ctx, gen_r, "Générer 2FA", true) {
+                    if win11_accent_btn_rect(ui, ctx, gen_r, tr(en, "Générer 2FA", "Generate 2FA"), true) {
                         regen_totp = true;
                     }
                 }
@@ -2010,13 +2026,13 @@ impl RdxApp {
                             }
                             ui.add_space(10.0);
                             ui.vertical(|ui| {
-                                ui.label(RichText::new("Scanne ce QR Code dans ton application 2FA").size(13.0).strong());
+                                ui.label(RichText::new(tr(en, "Scanne ce QR Code dans ton application 2FA", "Scan this QR Code in your authenticator app")).size(13.0).strong());
                                 ui.label(RichText::new("Google Authenticator, Aegis ou Ente Auth").size(11.5).color(W_SUBTEXT));
                                 ui.add_space(6.0);
                                 ui.label(RichText::new(&b32).font(FontId::monospace(12.0)).color(W_TEXT));
                                 ui.add_space(4.0);
                                 let c_b32 = self.is_copied("b32");
-                                if ui.button(if c_b32 { "Clé copiée" } else { "Copier la clé manuelle" }).clicked() {
+                                if ui.button(if c_b32 { tr(en, "Clé copiée", "Key copied") } else { tr(en, "Copier la clé manuelle", "Copy manual key") }).clicked() {
                                     ctx.copy_text(b32);
                                     self.mark_copied("b32");
                                 }
@@ -2027,7 +2043,7 @@ impl RdxApp {
         }
 
         ui.add_space(16.0);
-        section_label(ui, "Session Windows");
+        section_label(ui, tr(en, "Session Windows", "Windows Session"));
 
         let mut auto_host_ch = false;
         settings_toggle_card(
@@ -2036,8 +2052,8 @@ impl RdxApp {
             &mut self.icons,
             "host_auto_share",
             Lucide::ShieldCheck,
-            "Rendre ce poste joignable au lancement",
-            "Active le partage automatiquement si au moins un poste et la 2FA sont configurés",
+            tr(en, "Rendre ce poste joignable au lancement", "Make this PC reachable on launch"),
+            tr(en, "Active le partage automatiquement si au moins un poste et la 2FA sont configurés", "Automatically starts sharing if at least one peer and 2FA are configured"),
             &mut self.auto_host_on_start,
             &mut auto_host_ch,
         );
@@ -2054,8 +2070,8 @@ impl RdxApp {
             &mut self.icons,
             "host_autostart",
             Lucide::Power,
-            "Démarrage automatique avec Windows",
-            "Lance l'application discrètement dans le Tray à l'ouverture de session",
+            tr(en, "Démarrage automatique avec Windows", "Start automatically with Windows"),
+            tr(en, "Lance l'application discrètement dans le Tray à l'ouverture de session", "Launches silently in the system tray at Windows sign-in"),
             &mut self.autostart,
             &mut auto_changed,
         );
@@ -2069,13 +2085,13 @@ impl RdxApp {
         if !self.local_monitors.is_empty() {
             ui.add_space(3.0);
             let cur_lbl = if self.default_monitor == MON_ALL {
-                "Tous les écrans".to_string()
+                tr(en, "Tous les écrans", "All displays").to_string()
             } else {
                 self.local_monitors
                     .iter()
                     .find(|m| m.id == self.default_monitor)
-                    .map(|m| format!("Écran {} ({}×{})", m.id + 1, m.w, m.h))
-                    .unwrap_or_else(|| "Écran 1".into())
+                    .map(|m| if en { format!("Display {} ({}×{})", m.id + 1, m.w, m.h) } else { format!("Écran {} ({}×{})", m.id + 1, m.w, m.h) })
+                    .unwrap_or_else(|| tr(en, "Écran 1", "Display 1").into())
             };
             let mons_copy = self.local_monitors.clone();
             let mut mon_changed = false;
@@ -2086,21 +2102,21 @@ impl RdxApp {
                 &mut self.icons,
                 "host_default_screen",
                 Lucide::Layers,
-                "Écran partagé par défaut",
-                "Modifiable à tout moment depuis la barre supérieure pendant la session",
+                tr(en, "Écran partagé par défaut", "Default shared display"),
+                tr(en, "Modifiable à tout moment depuis la barre supérieure pendant la session", "Can be switched anytime from the top bar during a session"),
                 195.0,
                 |ui, icons, r| {
                     let dr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
                     win11_dropdown_rect(ui, ctx, icons, "host_mon_dd", dr, &cur_lbl, |ui| {
                         for m in &mons_copy {
-                            if ui.selectable_value(&mut self.default_monitor, m.id, m.detail_label()).clicked() {
+                            if ui.selectable_value(&mut self.default_monitor, m.id, m.detail_label_tr(en)).clicked() {
                                 mon_changed = true;
                                 ui.memory_mut(|mem| mem.close_popup());
                             }
                         }
                         if mons_copy.len() > 1
                             && ui
-                                .selectable_value(&mut self.default_monitor, MON_ALL, "Tous les écrans (Bureau étendu)")
+                                .selectable_value(&mut self.default_monitor, MON_ALL, tr(en, "Tous les écrans (Bureau étendu)", "All displays (Extended desktop)"))
                                 .clicked()
                         {
                             mon_changed = true;
@@ -2116,24 +2132,25 @@ impl RdxApp {
     }
 
     fn page_display(&mut self, ctx: &egui::Context, ui: &mut Ui) {
+        let en = self.lang_en;
         let mut changed = false;
 
         // 1. Mode de compression
-        let codec_lbl = self.qparams.codec.short_label();
+        let codec_lbl = self.qparams.codec.short_label_tr(en);
         settings_row(
             ui,
             ctx,
             &mut self.icons,
             "disp_codec",
             Lucide::SlidersHorizontal,
-            "Mode de compression vidéo",
-            self.qparams.codec.label(),
+            tr(en, "Mode de compression vidéo", "Video compression mode"),
+            self.qparams.codec.label_tr(en),
             175.0,
             |ui, icons, r| {
                 let dr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
                 win11_dropdown_rect(ui, ctx, icons, "codec_dd", dr, codec_lbl, |ui| {
                     for m in [CodecMode::Hybrid, CodecMode::Dct444, CodecMode::Dct420, CodecMode::Lossless] {
-                        if ui.selectable_value(&mut self.qparams.codec, m, m.label()).clicked() {
+                        if ui.selectable_value(&mut self.qparams.codec, m, m.label_tr(en)).clicked() {
                             changed = true;
                             ui.memory_mut(|mem| mem.close_popup());
                         }
@@ -2152,14 +2169,14 @@ impl RdxApp {
             &mut self.icons,
             "disp_depth",
             Lucide::Layers,
-            tr(self.lang_en, "Profondeur de couleur", "Color depth"),
-            self.qparams.depth.label(),
+            tr(en, "Profondeur de couleur", "Color depth"),
+            self.qparams.depth.label_tr(en),
             175.0,
             |ui, icons, r| {
                 let dr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
                 win11_dropdown_rect(ui, ctx, icons, "depth_dd", dr, depth_lbl, |ui| {
                     for d in [BitDepth::Bpc8, BitDepth::Bpc10, BitDepth::Bpc12, BitDepth::Fast16] {
-                        if ui.selectable_value(&mut self.qparams.depth, d, d.label()).clicked() {
+                        if ui.selectable_value(&mut self.qparams.depth, d, d.label_tr(en)).clicked() {
                             changed = true;
                             ui.memory_mut(|mem| mem.close_popup());
                         }
@@ -2222,7 +2239,7 @@ impl RdxApp {
         ui.add_space(3.0);
 
         // 5. Adaptation de ratio
-        let scale_lbl = self.scale_mode.label();
+        let scale_lbl = self.scale_mode.label_tr(en);
         settings_row(
             ui,
             ctx,
@@ -2236,7 +2253,7 @@ impl RdxApp {
                 let dr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
                 win11_dropdown_rect(ui, ctx, icons, "scale_dd", dr, scale_lbl, |ui| {
                     for sm in [ScaleMode::Fit, ScaleMode::Native1To1, ScaleMode::Fill] {
-                        if ui.selectable_value(&mut self.scale_mode, sm, sm.label()).clicked() {
+                        if ui.selectable_value(&mut self.scale_mode, sm, sm.label_tr(en)).clicked() {
                             ui.memory_mut(|mem| mem.close_popup());
                         }
                     }

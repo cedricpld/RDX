@@ -47,17 +47,26 @@ impl CodecMode {
             _ => CodecMode::Hybrid,
         }
     }
-    pub fn label(self) -> &'static str {
-        match self {
-            CodecMode::Hybrid => "Hybride (60 FPS + Sans perte auto)",
-            CodecMode::Dct444 => "Continu 4:4:4 (Texte & mouvement)",
-            CodecMode::Dct420 => "Continu 4:2:0 (Vidéo / bas débit)",
-            CodecMode::Lossless => "Sans perte pur (Planaire LZ4)",
+    pub fn label_tr(self, en: bool) -> &'static str {
+        if en {
+            match self {
+                CodecMode::Hybrid => "Hybrid (60 FPS + auto lossless)",
+                CodecMode::Dct444 => "Continuous 4:4:4 (Sharp text & motion)",
+                CodecMode::Dct420 => "Continuous 4:2:0 (Video / low bandwidth)",
+                CodecMode::Lossless => "Pure Lossless (Planar LZ4)",
+            }
+        } else {
+            match self {
+                CodecMode::Hybrid => "Hybride (60 FPS + Sans perte auto)",
+                CodecMode::Dct444 => "Continu 4:4:4 (Texte & mouvement)",
+                CodecMode::Dct420 => "Continu 4:2:0 (Vidéo / bas débit)",
+                CodecMode::Lossless => "Sans perte pur (Planaire LZ4)",
+            }
         }
     }
-    pub fn short_label(self) -> &'static str {
+    pub fn short_label_tr(self, en: bool) -> &'static str {
         match self {
-            CodecMode::Hybrid => "Hybride",
+            CodecMode::Hybrid => if en { "Hybrid" } else { "Hybride" },
             CodecMode::Dct444 => "4:4:4",
             CodecMode::Dct420 => "4:2:0",
             CodecMode::Lossless => "Lossless",
@@ -83,12 +92,21 @@ impl BitDepth {
             _ => BitDepth::Bpc8,
         }
     }
-    pub fn label(self) -> &'static str {
-        match self {
-            BitDepth::Fast16 => "16-bit Neutre (5:5:5 rapide)",
-            BitDepth::Bpc8 => "8-bit / canal (32-bit sRGB)",
-            BitDepth::Bpc10 => "10-bit / canal (Deep Color)",
-            BitDepth::Bpc12 => "12-bit / canal (Studio HDR)",
+    pub fn label_tr(self, en: bool) -> &'static str {
+        if en {
+            match self {
+                BitDepth::Fast16 => "16-bit Neutral (fast 5:5:5)",
+                BitDepth::Bpc8 => "8-bit / channel (32-bit sRGB)",
+                BitDepth::Bpc10 => "10-bit / channel (Deep Color)",
+                BitDepth::Bpc12 => "12-bit / channel (Studio HDR)",
+            }
+        } else {
+            match self {
+                BitDepth::Fast16 => "16-bit Neutre (5:5:5 rapide)",
+                BitDepth::Bpc8 => "8-bit / canal (32-bit sRGB)",
+                BitDepth::Bpc10 => "10-bit / canal (Deep Color)",
+                BitDepth::Bpc12 => "12-bit / canal (Studio HDR)",
+            }
         }
     }
     pub fn short_label(self) -> &'static str {
@@ -155,9 +173,14 @@ pub struct MonitorDesc {
 }
 
 impl MonitorDesc {
-    pub fn detail_label(&self) -> String {
-        let orient = if self.portrait { "Portrait" } else { "Paysage" };
-        format!("Écran {} — {}×{} ({orient})", self.id + 1, self.w, self.h)
+    pub fn detail_label_tr(&self, en: bool) -> String {
+        if en {
+            let orient = if self.portrait { "Portrait" } else { "Landscape" };
+            format!("Display {} — {}×{} ({orient})", self.id + 1, self.w, self.h)
+        } else {
+            let orient = if self.portrait { "Portrait" } else { "Paysage" };
+            format!("Écran {} — {}×{} ({orient})", self.id + 1, self.w, self.h)
+        }
     }
 }
 
