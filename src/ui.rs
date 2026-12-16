@@ -480,6 +480,7 @@ impl RdxApp {
         if enable {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            viewer::focus_main_window();
             self.bar_reveal_until = Instant::now() + Duration::from_millis(2000);
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -629,7 +630,7 @@ impl RdxApp {
 
         // Si la fenêtre perd le focus, relâche immédiatement les modificateurs distants (évite Ctrl/Win coincé)
         let is_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        viewer::set_window_focused(is_focused);
+        viewer::set_window_focused(is_focused, self.is_fullscreen);
         if !is_focused {
             if let Some(ref sess) = self.session {
                 viewer::release_remote_modifiers(&sess.sender);
@@ -1288,12 +1289,12 @@ impl RdxApp {
                     ui.label(RichText::new(format!("RDX v{}", crate::update::VERSION)).size(11.0).color(W_SUBTEXT));
                     if crate::update::is_elevated() {
                         ui.label(RichText::new("Mode avancé : droits admin ✓").size(11.5).color(W_SUBTEXT));
-                    } else if ui
-                        .add(egui::Button::new(RichText::new("Activer le mode avancé…").size(11.5).color(W_SUBTEXT)).frame(false))
-                        .on_hover_text("Poste distant uniquement (admin requis) :\n• Connexion même si le PC est verrouillé\n• Écrans virtuels calqués sur les moniteurs du PC local")
-                        .clicked()
-                    {
-                        crate::update::request_advanced_install();
+                    } else {
+                        ui.add_enabled(
+                            false,
+                            egui::Button::new(RichText::new("Mode avancé (bientôt)").size(11.5).color(W_SUBTEXT)),
+                        )
+                        .on_disabled_hover_text("Bientôt disponible (poste distant, admin requis) :\n• Connexion même si le PC est verrouillé\n• Écrans virtuels calqués sur les moniteurs du PC local");
                     }
                     ui.add_space(4.0);
                     match upd {

@@ -151,6 +151,7 @@ pub fn is_elevated() -> bool {
 }
 
 /// Relance RDX en Ã©lÃ©vation UAC pour installer le service avancÃ© (poste distant uniquement).
+#[allow(dead_code)]
 pub fn request_advanced_install() {
     use windows::core::{w, HSTRING, PCWSTR};
     if let Ok(exe) = std::env::current_exe() {
