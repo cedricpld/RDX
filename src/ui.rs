@@ -752,6 +752,10 @@ impl RdxApp {
 
                         let ui_blocking = (bar_visible && hovering_bar) || hovering_flyout || popup_open;
                         if !ui_blocking {
+                            if let Some(ref sess) = self.session {
+                                let shape = sess.remote_cursor_shape.load(Ordering::Relaxed);
+                                ctx.set_cursor_icon(remote_cursor_to_egui(shape));
+                            }
                             if self.show_flyout_settings && ctx.input(|i| i.pointer.any_pressed()) {
                                 self.show_flyout_settings = false;
                             }
@@ -2726,7 +2730,11 @@ fn forward_mouse_events(
     last_send_at: &mut Instant,
 ) {
     let mut target_xy: Option<(u16, u16)> = None;
-    if let Some(pos) = resp.hover_pos().or_else(|| ctx.input(|i| i.pointer.interact_pos())) {
+    if let Some(pos) = resp
+        .hover_pos()
+        .or_else(|| ctx.input(|i| i.pointer.interact_pos()))
+        .or_else(|| ctx.input(|i| i.pointer.latest_pos()))
+    {
         if draw_rect.width() > 1.0 && draw_rect.height() > 1.0 {
             let lx = ((pos.x - draw_rect.left()) / draw_rect.width()).clamp(0.0, 1.0);
             let ly = ((pos.y - draw_rect.top()) / draw_rect.height()).clamp(0.0, 1.0);
@@ -2787,6 +2795,22 @@ fn forward_mouse_events(
             }
         }
     });
+}
+
+fn remote_cursor_to_egui(shape: u8) -> egui::CursorIcon {
+    match shape {
+        1 => egui::CursorIcon::Text,
+        2 => egui::CursorIcon::PointingHand,
+        3 => egui::CursorIcon::ResizeHorizontal,
+        4 => egui::CursorIcon::ResizeVertical,
+        5 => egui::CursorIcon::ResizeNwSe,
+        6 => egui::CursorIcon::ResizeNeSw,
+        7 => egui::CursorIcon::Move,
+        8 => egui::CursorIcon::Wait,
+        9 => egui::CursorIcon::NotAllowed,
+        10 => egui::CursorIcon::Crosshair,
+        _ => egui::CursorIcon::Default,
+    }
 }
 
 fn short_hex(s: &str) -> String {

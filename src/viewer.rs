@@ -15,7 +15,7 @@ use crate::{
     tray,
 };
 use anyhow::{bail, Result};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -47,6 +47,7 @@ pub struct ActiveSession {
     pub monitors: Arc<Mutex<Vec<MonitorDesc>>>,
     pub remote_hostname: Arc<Mutex<String>>,
     pub clipboard_enabled: Arc<AtomicBool>,
+    pub remote_cursor_shape: Arc<AtomicU8>,
     pub fps: Arc<AtomicU32>,
     stop_clip: Arc<AtomicBool>,
 }
@@ -81,12 +82,14 @@ const WM_RDX_UNHOOK: u32 = WM_APP + 12;
 const WM_RDX_GRAB_ON: u32 = WM_APP + 13;
 const WM_RDX_GRAB_OFF: u32 = WM_APP + 14;
 static GRAB_STATE: AtomicBool = AtomicBool::new(false);
+static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(false);
 static FORCE_MINE: AtomicBool = AtomicBool::new(false);
 static ALT_CHORD: AtomicBool = AtomicBool::new(false);
 
-/// Appelé à chaque frame : quand la session a le focus, réserve `Alt+Tab` / `Alt+Shift+Tab` / `Alt+Échap`
-/// via `RegisterHotKey` (filet de sécurité noyau indépendant du hook bas niveau). Libéré dès la perte de focus.
+/// Appelé à chaque frame : quand la session a le focus, active la capture clavier dans le hook
+/// et réserve `Alt+Tab` / `Alt+Shift+Tab` / `Alt+Échap` via `RegisterHotKey`. Libéré dès la perte de focus.
 pub fn set_window_focused(focused: bool) {
+    WINDOW_FOCUSED.store(focused, Ordering::Relaxed);
     let want = focused && SESSION_ACTIVE.load(Ordering::Relaxed) && CAPTURE_SYS_KEYS.load(Ordering::Relaxed);
     if GRAB_STATE.swap(want, Ordering::Relaxed) != want {
         post_hook_cmd(if want { WM_RDX_GRAB_ON } else { WM_RDX_GRAB_OFF });
@@ -339,6 +342,7 @@ pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender
     } else {
         post_hook_cmd(WM_RDX_UNHOOK);
         GRAB_STATE.store(false, Ordering::Relaxed);
+        WINDOW_FOCUSED.store(false, Ordering::Relaxed);
         ALT_CHORD.store(false, Ordering::Relaxed);
         CTRL_DOWN.store(false, Ordering::Relaxed);
         ALT_DOWN.store(false, Ordering::Relaxed);
@@ -418,7 +422,8 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
                 let sub_hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
                 let mut fg_pid = 0u32;
                 GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-                let is_my_window = FORCE_MINE.load(Ordering::Relaxed)
+                let is_my_window = WINDOW_FOCUSED.load(Ordering::Relaxed)
+                    || FORCE_MINE.load(Ordering::Relaxed)
                     || ALT_CHORD.load(Ordering::Relaxed)
                     || (sub_hwnd != 0 && fg.0 as isize == sub_hwnd)
                     || (fg_pid != 0 && fg_pid == MY_PID.load(Ordering::Relaxed));
@@ -521,6 +526,7 @@ pub fn connect_session(
     let remote_hostname = Arc::new(Mutex::new(String::from("poste-distant")));
     let clipboard_enabled = Arc::new(AtomicBool::new(initial_clipboard_sync));
     let stop_clip = Arc::new(AtomicBool::new(false));
+    let remote_cursor_shape = Arc::new(AtomicU8::new(0));
     let fps = Arc::new(AtomicU32::new(0));
     let clip_sync = Arc::new(Mutex::new(ClipboardSync::default()));
 
@@ -549,6 +555,7 @@ pub fn connect_session(
         let host_c = remote_hostname.clone();
         let clip_r = clip_sync;
         let clip_on = clipboard_enabled.clone();
+        let cur_shape_c = remote_cursor_shape.clone();
         let ctx_c = egui_ctx.clone();
         std::thread::spawn(move || {
             while let Ok(msg) = rx_ctrl.recv() {
@@ -566,6 +573,10 @@ pub fn connect_session(
                         if clip_on.load(Ordering::Relaxed) {
                             let _ = clip_r.lock().unwrap().apply_remote_packet(&msg);
                         }
+                    }
+                    Some(CURSOR_SHAPE) if msg.len() >= 2 => {
+                        cur_shape_c.store(msg[1], Ordering::Relaxed);
+                        ctx_c.request_repaint();
                     }
                     _ => {}
                 }
@@ -623,6 +634,7 @@ pub fn connect_session(
         monitors,
         remote_hostname,
         clipboard_enabled,
+        remote_cursor_shape,
         fps,
         stop_clip,
     })

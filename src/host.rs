@@ -304,6 +304,11 @@ fn run_session(
             last_clip_poll = Instant::now();
         }
 
+        // 1c. Synchronisation forme du curseur Windows (flèche, main, texte, redimensionnement…)
+        if let Some(shape) = poll_cursor_shape_change() {
+            let _ = link.send_ctrl(vec![CURSOR_SHAPE, shape]);
+        }
+
         // 2. Détection à chaud d'ajout/retrait/rotation d'écran
         if last_mon_check.elapsed() > Duration::from_secs(3) {
             if let Ok(new_list) = list_monitors() {
@@ -510,6 +515,53 @@ fn inject_input(m: &[u8], desk: RECT) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+fn poll_cursor_shape_change() -> Option<u8> {
+    use std::sync::atomic::{AtomicU8, Ordering as AOrd};
+    use std::sync::OnceLock;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorInfo, LoadCursorW, CURSORINFO, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND,
+        IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
+        IDC_WAIT,
+    };
+
+    static STD_CURSORS: OnceLock<[(isize, u8); 12]> = OnceLock::new();
+    static LAST_SHAPE: AtomicU8 = AtomicU8::new(255);
+
+    let table = STD_CURSORS.get_or_init(|| unsafe {
+        let load = |id| LoadCursorW(None, id).map(|h| h.0 as isize).unwrap_or(0);
+        [
+            (load(IDC_ARROW), 0),
+            (load(IDC_IBEAM), 1),
+            (load(IDC_HAND), 2),
+            (load(IDC_SIZEWE), 3),
+            (load(IDC_SIZENS), 4),
+            (load(IDC_SIZENWSE), 5),
+            (load(IDC_SIZENESW), 6),
+            (load(IDC_SIZEALL), 7),
+            (load(IDC_WAIT), 8),
+            (load(IDC_APPSTARTING), 8),
+            (load(IDC_NO), 9),
+            (load(IDC_CROSS), 10),
+        ]
+    });
+
+    let mut ci = CURSORINFO {
+        cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetCursorInfo(&mut ci) }.is_err() {
+        return None;
+    }
+    let hc = ci.hCursor.0 as isize;
+    let shape = table.iter().find(|&&(h, _)| h != 0 && h == hc).map(|&(_, id)| id).unwrap_or(0);
+    let prev = LAST_SHAPE.swap(shape, AOrd::Relaxed);
+    if prev != shape {
+        Some(shape)
+    } else {
+        None
+    }
 }
 
 fn release_modifiers() {

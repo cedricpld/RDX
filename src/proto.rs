@@ -15,6 +15,7 @@ pub const MOUSE_MOVE: u8 = 10;    // [MOUSE_MOVE, nx u16, ny u16]
 pub const MOUSE_BTN: u8 = 11;     // [MOUSE_BTN, btn u8, down u8]
 pub const WHEEL: u8 = 12;         // [WHEEL, dx i16, dy i16]
 pub const KEY: u8 = 13;           // [KEY, vk u16, scancode u16, extended u8, down u8]
+pub const CURSOR_SHAPE: u8 = 14;  // host -> viewer : [CURSOR_SHAPE, shape_u8]
 
 // Canal 1 (flux vidéo multi-format)
 pub const FRAME: u8 = 20;         // [FRAME, mon_sel u8, cur_x u16, cur_y u16, w u32, h u32, n_rects u32, rects...]
