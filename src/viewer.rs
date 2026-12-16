@@ -408,6 +408,30 @@ pub fn send_show_desktop(sender: &P2pSender) {
     send_combo(sender, &[(VK_LWIN.0, 0x5B, true), (VK_D.0, 0x20, false)]);
 }
 
+/// Relâche tous les modificateurs (Ctrl, Alt, Shift, Win) côté distant pour éviter tout blocage
+/// (ex. Ctrl/Win coincé provoquant des clics molette fantômes après perte de focus).
+pub fn release_remote_modifiers(sender: &P2pSender) {
+    CTRL_DOWN.store(false, Ordering::Relaxed);
+    ALT_DOWN.store(false, Ordering::Relaxed);
+    let mods: &[(u16, u16, bool)] = &[
+        (VK_LCONTROL.0, 0x1D, false),
+        (VK_RCONTROL.0, 0x1D, true),
+        (VK_LMENU.0, 0x38, false),
+        (VK_RMENU.0, 0x38, true),
+        (VK_LWIN.0, 0x5B, true),
+        (VK_RWIN.0, 0x5C, true),
+    ];
+    for &(vk, sc, ext) in mods {
+        let mut m = Vec::with_capacity(7);
+        m.push(KEY);
+        m.extend_from_slice(&vk.to_le_bytes());
+        m.extend_from_slice(&sc.to_le_bytes());
+        m.push(ext as u8);
+        m.push(0); // KEYUP
+        let _ = sender.send_ctrl(m);
+    }
+}
+
 fn send_combo(sender: &P2pSender, keys: &[(u16, u16, bool)]) {
     for &(vk, sc, ext) in keys {
         let mut m = Vec::with_capacity(7);

@@ -1,23 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
   <defs>
-    <linearGradient id="bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#22252A"/>
-      <stop offset="100%" stop-color="#111317"/>
+    <linearGradient id="ringA" x1="32" y1="48" x2="180" y2="208" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F1F5F9"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
     </linearGradient>
-    <linearGradient id="link" x1="84" y1="172" x2="172" y2="84" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E2E8F0"/>
-      <stop offset="100%" stop-color="#60CDFF"/>
+    <linearGradient id="ringB" x1="88" y1="48" x2="228" y2="208" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="55%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#2563EB"/>
     </linearGradient>
   </defs>
 
-  <!-- Base squircle sobre sans contour -->
-  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#bg)"/>
+  <!-- Forme libre sans boîte carrée : deux portails circulaires entrelacés (pont P2P) -->
+  <path d="M138 78A58 58 0 1 0 138 178" stroke="url(#ringA)" stroke-width="26" stroke-linecap="round"/>
+  <path d="M118 178A58 58 0 1 0 118 78" stroke="url(#ringB)" stroke-width="26" stroke-linecap="round"/>
 
-  <!-- Deux équerres d'écran en vis-à-vis (cadrage minimaliste moderne) -->
-  <path d="M64 116V78C64 70.3 70.3 64 78 64H116" stroke="#F4F4F5" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M192 140V178C192 185.7 185.7 192 178 192H140" stroke="#717682" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
-
-  <!-- Diagonale de connexion directe épurée -->
-  <path d="M90 166L166 90" stroke="url(#link)" stroke-width="16" stroke-linecap="round"/>
-  <path d="M134 90H166V122" stroke="#60CDFF" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Point de jonction central net -->
+  <circle cx="128" cy="128" r="14" fill="#FFFFFF"/>
 </svg>

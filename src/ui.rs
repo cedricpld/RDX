@@ -87,6 +87,8 @@ pub struct RdxApp {
     // Connexion (Viewer)
     saved_remotes: Vec<AuthorizedPeer>,
     new_remote_name: String,
+    rename_remote_buf: String,
+    renaming_remote: bool,
     remote_key_input: String,
     totp_input: String,
     start_fullscreen: bool,
@@ -202,7 +204,7 @@ fn setup_winui3_visuals(ctx: &egui::Context) {
     vis.extreme_bg_color = W_INPUT;
     vis.faint_bg_color = W_CARD;
     vis.override_text_color = Some(W_TEXT);
-    vis.selection.bg_fill = Color32::from_rgba_unmultiplied(76, 194, 255, 70);
+    vis.selection.bg_fill = Color32::from_rgb(56, 56, 56);
     vis.selection.stroke = Stroke::new(1.0_f32, W_ACCENT);
 
     let r = Rounding::same(5.0);
@@ -288,6 +290,8 @@ impl RdxApp {
 
             saved_remotes,
             new_remote_name: String::new(),
+            rename_remote_buf: String::new(),
+            renaming_remote: false,
             remote_key_input: remote_key,
             totp_input: String::new(),
             start_fullscreen: start_fs,
@@ -615,6 +619,14 @@ impl RdxApp {
         // Réattache le HWND si le passage plein écran a modifié la fenêtre
         viewer::sync_foreground_hwnd();
 
+        // Si la fenêtre perd le focus, relâche immédiatement les modificateurs distants (évite Ctrl/Win coincé)
+        let is_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if !is_focused {
+            if let Some(ref sess) = self.session {
+                viewer::release_remote_modifiers(&sess.sender);
+            }
+        }
+
         if Instant::now() >= self.suppress_max_to_fs_until {
             let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             if is_max && !self.is_fullscreen {
@@ -793,6 +805,19 @@ impl RdxApp {
                         (String::new(), 0, 0, 0.0, false, Vec::new())
                     };
 
+                    // Zone centrale glissable (drag & drop de la fenêtre depuis la barre plein écran !)
+                    let drag_rect = Rect::from_min_max(
+                        Pos2::new(rect.left() + 148.0, rect.top()),
+                        Pos2::new(rect.right() - 114.0, rect.bottom()),
+                    );
+                    let drag_resp = ui.interact(drag_rect, Id::new("rdp_bar_drag"), Sense::drag());
+                    if drag_resp.drag_started() {
+                        if self.is_fullscreen {
+                            self.set_fullscreen_mode(ctx, false);
+                        }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+
                     // Nom du poste distant parfaitement centré (comme "m-wks-386" sur l'Image 4)
                     p.text(
                         rect.center(),
@@ -802,13 +827,13 @@ impl RdxApp {
                         Color32::from_rgb(238, 238, 238),
                     );
 
-                    // Groupe gauche : [Pin] [Cadenas] [Signal] [Écran] [Réglages]
-                    let btn_sz = Vec2::new(32.0, bar_h - 2.0);
-                    let mut lx = rect.left() + 6.0;
+                    // Groupe gauche : [Pin] [Cadenas] [Signal] [Écran] [Réglages] — symétrique au bouton X à droite
+                    let btn_sz = Vec2::new(34.0, bar_h - 2.0);
+                    let mut lx = rect.left() + 1.0;
                     let cy = rect.center().y;
 
-                    // 1. Épingle (Pin)
-                    let r_pin = Rect::from_center_size(Pos2::new(lx + 16.0, cy), btn_sz);
+                    // 1. Épingle (Pin) — épouse exactement le coin arrondi bas-gauche de la barre !
+                    let r_pin = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
                     if rdp_bar_icon_slot(
                         ui,
                         ctx,
@@ -817,14 +842,15 @@ impl RdxApp {
                         if self.bar_pinned { Lucide::PinOff } else { Lucide::Pin },
                         self.bar_pinned,
                         false,
+                        true,
                         if self.bar_pinned { "Masquer automatiquement la barre" } else { "Épingler la barre de connexion" },
                     ) {
                         self.bar_pinned = !self.bar_pinned;
                     }
-                    lx += 32.0;
+                    lx += 34.0;
 
                     // 2. Cadenas sécurité
-                    let r_lock = Rect::from_center_size(Pos2::new(lx + 16.0, cy), btn_sz);
+                    let r_lock = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
                     let _ = rdp_bar_icon_slot(
                         ui,
                         ctx,
@@ -833,26 +859,27 @@ impl RdxApp {
                         Lucide::Lock,
                         false,
                         false,
+                        false,
                         "Connexion chiffrée de bout en bout (Noise_KK X25519 + 2FA TOTP)",
                     );
-                    lx += 32.0;
+                    lx += 34.0;
 
                     // 3. Barres de qualité réseau
-                    let r_sig = Rect::from_center_size(Pos2::new(lx + 16.0, cy), btn_sz);
+                    let r_sig = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
                     let mode_str = if is_relay { "Relais chiffré" } else { "P2P Direct" };
                     let sig_tip = format!("{mode_str}  ·  Latence {rtt} ms  ·  {fps} FPS  ·  {mbps:.1} Mbit/s");
-                    let _ = rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_sig, Lucide::Signal, false, false, &sig_tip);
-                    lx += 32.0;
+                    let _ = rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_sig, Lucide::Signal, false, false, false, &sig_tip);
+                    lx += 34.0;
 
                     // 4. Changement rapide d'écran distant (si plusieurs écrans)
                     if mons.len() > 1 {
-                        let r_mon = Rect::from_center_size(Pos2::new(lx + 16.0, cy), btn_sz);
+                        let r_mon = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
                         let cur_mon_tip = if cur_mon_sel == MON_ALL {
                             "Affichage : Tous les écrans (cliquer pour Écran 1)".to_string()
                         } else {
                             format!("Affichage : Écran {} (cliquer pour changer d'écran)", cur_mon_sel + 1)
                         };
-                        if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_mon, Lucide::Monitor, false, false, &cur_mon_tip) {
+                        if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_mon, Lucide::Monitor, false, false, false, &cur_mon_tip) {
                             let next = if cur_mon_sel == MON_ALL {
                                 0
                             } else if (cur_mon_sel as usize + 1) < mons.len() {
@@ -862,11 +889,11 @@ impl RdxApp {
                             };
                             cycle_mon = Some(next);
                         }
-                        lx += 32.0;
+                        lx += 34.0;
                     }
 
                     // 5. Bouton Réglages avancés (ouvre le panneau flottant sous la barre)
-                    let r_set = Rect::from_center_size(Pos2::new(lx + 16.0, cy), btn_sz);
+                    let r_set = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
                     if rdp_bar_icon_slot(
                         ui,
                         ctx,
@@ -875,6 +902,7 @@ impl RdxApp {
                         Lucide::SlidersHorizontal,
                         self.show_flyout_settings,
                         false,
+                        false,
                         "Réglages d'affichage, couleur, presse-papiers et clavier",
                     ) {
                         self.show_flyout_settings = !self.show_flyout_settings;
@@ -882,7 +910,7 @@ impl RdxApp {
 
                     // Groupe droite : [—] [❐] [✕] (exactement comme Image 4)
                     let r_close = Rect::from_min_size(Pos2::new(rect.right() - 38.0, rect.top() + 1.0), Vec2::new(37.0, bar_h - 2.0));
-                    if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_close, Lucide::X, false, true, "Déconnecter la session") {
+                    if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_close, Lucide::X, false, true, false, "Déconnecter la session") {
                         want_disconnect = true;
                     }
 
@@ -896,15 +924,17 @@ impl RdxApp {
                         fs_icon,
                         false,
                         false,
+                        false,
                         "Basculer plein écran / fenêtre (Ctrl+Alt+Pause ou Ctrl+Alt+F11)",
                     ) {
                         want_toggle_fs = true;
                     }
 
                     let r_min = Rect::from_min_size(Pos2::new(rect.right() - 110.0, rect.top() + 1.0), Vec2::new(36.0, bar_h - 2.0));
-                    if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_min, Lucide::Minus, false, false, "Réduire") {
+                    if rdp_bar_icon_slot(ui, ctx, &mut self.icons, r_min, Lucide::Minus, false, false, false, "Réduire") {
                         want_minimize = true;
                     }
+                    let _ = cy;
                 });
 
             if let Some(next_mon) = cycle_mon {
@@ -943,17 +973,21 @@ impl RdxApp {
                         .rounding(Rounding::same(8.0))
                         .inner_margin(Margin::same(14.0))
                         .show(ui, |ui| {
-                            ui.set_width(fly_w - 28.0);
+                            let inner_w = fly_w - 28.0;
+                            ui.set_width(inner_w);
                             ui.spacing_mut().item_spacing.y = 8.0;
 
-                            // Écrans distants
+                            // Écrans distants (grille pleine largeur uniforme)
                             if let Some(ref sess) = self.session {
                                 let mons = sess.monitors.lock().unwrap().clone();
                                 if !mons.is_empty() {
                                     ui.label(RichText::new("Écran distant").size(11.5).color(W_SUBTEXT));
-                                    ui.horizontal_wrapped(|ui| {
+                                    let total_btns = mons.len() + usize::from(mons.len() > 1);
+                                    let bw = (inner_w - 6.0 * (total_btns.saturating_sub(1) as f32)) / total_btns.max(1) as f32;
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
                                         for m in &mons {
-                                            if pill_chip(ui, &format!("Écran {}", m.id + 1), cur_mon_sel == m.id)
+                                            if pill_chip_fixed(ui, &format!("Écran {}", m.id + 1), cur_mon_sel == m.id, bw)
                                                 .on_hover_text(m.detail_label())
                                                 .clicked()
                                             {
@@ -961,7 +995,7 @@ impl RdxApp {
                                             }
                                         }
                                         if mons.len() > 1
-                                            && pill_chip(ui, "Tous", cur_mon_sel == MON_ALL).clicked()
+                                            && pill_chip_fixed(ui, "Tous", cur_mon_sel == MON_ALL, bw).clicked()
                                         {
                                             let _ = sess.sender.send_ctrl(vec![SELECT_MONITOR, MON_ALL]);
                                         }
@@ -969,11 +1003,13 @@ impl RdxApp {
                                 }
                             }
 
-                            // Compression & Profondeur couleur
+                            // Compression (4 boutons égaux pleine largeur)
                             ui.label(RichText::new("Compression").size(11.5).color(W_SUBTEXT));
-                            ui.horizontal_wrapped(|ui| {
+                            let w4 = (inner_w - 18.0) / 4.0;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
                                 for m in [CodecMode::Hybrid, CodecMode::Dct444, CodecMode::Dct420, CodecMode::Lossless] {
-                                    if pill_chip(ui, m.short_label(), self.qparams.codec == m)
+                                    if pill_chip_fixed(ui, m.short_label(), self.qparams.codec == m, w4)
                                         .on_hover_text(m.label())
                                         .clicked()
                                     {
@@ -983,10 +1019,12 @@ impl RdxApp {
                                 }
                             });
 
+                            // Profondeur couleur (4 boutons égaux pleine largeur)
                             ui.label(RichText::new("Profondeur couleur").size(11.5).color(W_SUBTEXT));
-                            ui.horizontal_wrapped(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
                                 for d in [BitDepth::Bpc8, BitDepth::Bpc10, BitDepth::Bpc12, BitDepth::Fast16] {
-                                    if pill_chip(ui, d.short_label(), self.qparams.depth == d)
+                                    if pill_chip_fixed(ui, d.short_label(), self.qparams.depth == d, w4)
                                         .on_hover_text(d.label())
                                         .clicked()
                                     {
@@ -999,18 +1037,22 @@ impl RdxApp {
                             if self.qparams.codec != CodecMode::Lossless {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new("Qualité").size(11.5).color(W_SUBTEXT));
+                                    ui.spacing_mut().slider_width = (inner_w - 118.0).max(120.0);
                                     let mut qv = self.qparams.quality as f32;
-                                    if ui.add(egui::Slider::new(&mut qv, 35.0..=100.0).suffix(" %")).changed() {
+                                    if ui.add(egui::Slider::new(&mut qv, 35.0..=100.0).fixed_decimals(0).suffix(" %")).changed() {
                                         self.qparams.quality = qv.round() as u8;
                                         q_changed = true;
                                     }
                                 });
                             }
 
+                            // Mise à l'échelle (3 boutons égaux pleine largeur)
+                            ui.label(RichText::new("Mise à l'échelle").size(11.5).color(W_SUBTEXT));
+                            let w3 = (inner_w - 12.0) / 3.0;
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Mise à l'échelle").size(11.5).color(W_SUBTEXT));
+                                ui.spacing_mut().item_spacing.x = 6.0;
                                 for sm in [ScaleMode::Fit, ScaleMode::Native1To1, ScaleMode::Fill] {
-                                    if pill_chip(ui, sm.label(), self.scale_mode == sm).clicked() {
+                                    if pill_chip_fixed(ui, sm.label(), self.scale_mode == sm, w3).clicked() {
                                         self.scale_mode = sm;
                                     }
                                 }
@@ -1018,7 +1060,6 @@ impl RdxApp {
 
                             ui.separator();
 
-                            // Toggles rapides Clavier & Presse-papiers
                             let mut kb_changed = false;
                             compact_toggle_line(ui, "Capturer touche Win & Alt+Tab", &mut self.capture_sys_keys, &mut kb_changed);
                             if kb_changed {
@@ -1035,13 +1076,16 @@ impl RdxApp {
                                 self.persist_conf();
                             }
 
+                            // 2 boutons d'actions système égaux pleine largeur
+                            let w2 = (inner_w - 6.0) / 2.0;
                             ui.horizontal(|ui| {
-                                if ui.button("Touche Windows").clicked() {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if pill_chip_fixed(ui, "Touche Windows", false, w2).clicked() {
                                     if let Some(ref sess) = self.session {
                                         viewer::send_win_key(&sess.sender);
                                     }
                                 }
-                                if ui.button("Bureau distant (Win+D)").clicked() {
+                                if pill_chip_fixed(ui, "Bureau distant (Win+D)", false, w2).clicked() {
                                     if let Some(ref sess) = self.session {
                                         viewer::send_show_desktop(&sess.sender);
                                     }
@@ -1066,6 +1110,7 @@ fn rdp_bar_icon_slot(
     icon: Lucide,
     active: bool,
     close_danger: bool,
+    round_bottom_left: bool,
     tooltip: &str,
 ) -> bool {
     let id = ui.make_persistent_id(("rdp_slot", icon as u8, rect.left() as i32));
@@ -1076,14 +1121,17 @@ fn rdp_bar_icon_slot(
         let col = if close_danger && resp.hovered() {
             W_CLOSE_RED.gamma_multiply(hover_t)
         } else if active {
-            Color32::from_rgba_unmultiplied(76, 194, 255, (42.0 * hover_t) as u8)
+            // Fond gris discret (fini le gros bloc bleu criard !)
+            Color32::from_rgba_unmultiplied(255, 255, 255, (28.0 * hover_t) as u8)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, (24.0 * hover_t) as u8)
+            Color32::from_rgba_unmultiplied(255, 255, 255, (20.0 * hover_t) as u8)
         };
         let r = if close_danger {
             Rounding { nw: 0.0, ne: 0.0, sw: 0.0, se: 7.0 }
+        } else if round_bottom_left {
+            Rounding { nw: 0.0, ne: 0.0, sw: 7.0, se: 0.0 }
         } else {
-            Rounding::same(4.0)
+            Rounding::same(0.0)
         };
         ui.painter().rect_filled(rect, r, col);
     }
@@ -1252,7 +1300,10 @@ impl RdxApp {
                 .unwrap_or_else(|| "Poste personnalisé…".into());
             let mut pick_key: Option<String> = None;
             let mut del_key: Option<String> = None;
-            let can_del = remotes_snap.iter().any(|r| r.key == self.remote_key_input.trim());
+            let mut start_rename = false;
+            let mut save_rename = false;
+            let can_edit = remotes_snap.iter().any(|r| r.key == self.remote_key_input.trim());
+            let is_renaming = self.renaming_remote && can_edit;
 
             settings_row(
                 ui,
@@ -1261,34 +1312,67 @@ impl RdxApp {
                 "ctrl_saved_list",
                 Lucide::Layers,
                 "Postes distants enregistrés",
-                "Sélectionne un poste enregistré ou saisis une nouvelle clé ci-dessous",
-                if can_del { 246.0 } else { 196.0 },
+                "Sélectionne, renomme ou retire un poste enregistré",
+                if can_edit { 290.0 } else { 196.0 },
                 |ui, icons, r| {
-                    let dd_w = if can_del { r.width() - 42.0 } else { r.width() };
-                    let dr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(dd_w, 30.0));
-                    win11_dropdown_rect(ui, ctx, icons, "saved_rem_dd", dr, &cur_name, |ui| {
-                        for rem in &remotes_snap {
-                            let lbl = format!("{}  ({})", rem.name, short_hex(&rem.key));
-                            if ui.selectable_label(rem.key == self.remote_key_input.trim(), lbl).clicked() {
-                                pick_key = Some(rem.key.clone());
-                                ui.memory_mut(|m| m.close_popup());
-                            }
+                    if is_renaming {
+                        let ok_w = 68.0;
+                        let nr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width() - ok_w - 6.0, 30.0));
+                        let okr = Rect::from_min_size(Pos2::new(r.right() - ok_w, r.center().y - 15.0), Vec2::new(ok_w, 30.0));
+                        ui.put(
+                            nr,
+                            egui::TextEdit::singleline(&mut self.rename_remote_buf)
+                                .font(FontId::proportional(12.2))
+                                .margin(Margin::symmetric(8.0, 6.0)),
+                        );
+                        if win11_accent_btn_rect(ui, ctx, okr, "OK", !self.rename_remote_buf.trim().is_empty()) {
+                            save_rename = true;
                         }
-                    });
-                    if can_del {
-                        let xr = Rect::from_min_size(Pos2::new(r.right() - 34.0, r.center().y - 15.0), Vec2::new(34.0, 30.0));
-                        if win11_neutral_btn_rect(ui, ctx, icons, xr, Some(Lucide::X), "") {
-                            del_key = Some(self.remote_key_input.trim().to_string());
+                    } else {
+                        let dd_w = if can_edit { r.width() - 116.0 } else { r.width() };
+                        let dr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(dd_w, 30.0));
+                        win11_dropdown_rect(ui, ctx, icons, "saved_rem_dd", dr, &cur_name, |ui| {
+                            for rem in &remotes_snap {
+                                let lbl = format!("{}  ({})", rem.name, short_hex(&rem.key));
+                                if ui.selectable_label(rem.key == self.remote_key_input.trim(), lbl).clicked() {
+                                    pick_key = Some(rem.key.clone());
+                                    ui.memory_mut(|m| m.close_popup());
+                                }
+                            }
+                        });
+                        if can_edit {
+                            let ren_r = Rect::from_min_size(Pos2::new(dr.right() + 6.0, r.center().y - 15.0), Vec2::new(72.0, 30.0));
+                            if win11_neutral_btn_rect(ui, ctx, icons, ren_r, None, "Renommer") {
+                                start_rename = true;
+                            }
+                            let xr = Rect::from_min_size(Pos2::new(r.right() - 32.0, r.center().y - 15.0), Vec2::new(32.0, 30.0));
+                            if win11_neutral_btn_rect(ui, ctx, icons, xr, Some(Lucide::X), "") {
+                                del_key = Some(self.remote_key_input.trim().to_string());
+                            }
                         }
                     }
                 },
             );
+            if start_rename {
+                self.rename_remote_buf = cur_name;
+                self.renaming_remote = true;
+            }
+            if save_rename {
+                let new_n = self.rename_remote_buf.trim().to_string();
+                if let Some(rem) = self.saved_remotes.iter_mut().find(|r| r.key == self.remote_key_input.trim()) {
+                    rem.name = new_n;
+                }
+                self.renaming_remote = false;
+                self.persist_conf();
+            }
             if let Some(k) = pick_key {
                 self.remote_key_input = k;
+                self.renaming_remote = false;
                 self.persist_conf();
             }
             if let Some(k) = del_key {
                 self.saved_remotes.retain(|r| r.key != k);
+                self.renaming_remote = false;
                 self.persist_conf();
             }
             ui.add_space(3.0);
@@ -2459,19 +2543,19 @@ fn win11_dropdown_rect(
     );
 }
 
-fn pill_chip(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), FontId::proportional(11.8), W_TEXT);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 16.0, 24.0), Sense::click());
+fn pill_chip_fixed(ui: &mut Ui, label: &str, selected: bool, width: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(24.0), 26.0), Sense::click());
+    let pressed = resp.is_pointer_button_down_on();
     let (fill, stroke, fg) = if selected {
-        (W_ACCENT, Stroke::NONE, W_ACCENT_TEXT)
+        (if pressed { W_ACCENT_PRESS } else { W_ACCENT }, Stroke::NONE, W_ACCENT_TEXT)
+    } else if pressed {
+        (W_BTN_PRESS, Stroke::new(1.0_f32, W_BTN_BORDER), W_SUBTEXT)
     } else if resp.hovered() {
         (W_BTN_HOVER, Stroke::new(1.0_f32, W_BTN_BORDER), W_TEXT)
     } else {
         (W_BTN, Stroke::new(1.0_f32, W_CARD_BORDER), W_SUBTEXT)
     };
-    ui.painter().rect(rect, Rounding::same(4.0), fill, stroke);
+    ui.painter().rect(rect, Rounding::same(5.0), fill, stroke);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.8), fg);
     resp
 }
