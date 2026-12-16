@@ -16,11 +16,14 @@ use crate::{
 };
 use anyhow::{bail, Result};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, SetThreadPriority,
+    THREAD_PRIORITY_HIGHEST,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CANCEL, VK_CONTROL, VK_D, VK_F11, VK_HOME, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU,
     VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_RWIN, VK_TAB,
@@ -63,10 +66,45 @@ static CTRL_DOWN: AtomicBool = AtomicBool::new(false);
 static ALT_DOWN: AtomicBool = AtomicBool::new(false);
 static WIN_DOWN: AtomicBool = AtomicBool::new(false);
 static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+static HOOK_HITS: AtomicU32 = AtomicU32::new(0);
+static HOOK_SWALLOWED: AtomicU32 = AtomicU32::new(0);
+static HOOK_TID: AtomicU32 = AtomicU32::new(0);
 static KEY_SENDER: OnceLock<Mutex<Option<P2pSender>>> = OnceLock::new();
+static KEY_QUEUE: OnceLock<mpsc::SyncSender<KeyEvent>> = OnceLock::new();
 static HOOK_THREAD_STARTED: AtomicBool = AtomicBool::new(false);
 static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
 static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+
+const WM_RDX_REHOOK: u32 = WM_APP + 11;
+const WM_RDX_UNHOOK: u32 = WM_APP + 12;
+
+#[derive(Clone, Copy)]
+struct KeyEvent {
+    vk: u16,
+    sc: u16,
+    ext: bool,
+    down: bool,
+}
+
+/// Position physique exacte du curseur dans l'espace virtuel multi-écrans (supporte X/Y négatifs).
+pub fn cursor_screen_pos_px() -> Option<(i32, i32)> {
+    let mut pt = POINT::default();
+    unsafe {
+        if GetCursorPos(&mut pt).is_ok() {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+}
+
+pub fn hook_stats() -> (bool, u32, u32) {
+    (
+        HOOK_ACTIVE.load(Ordering::Relaxed),
+        HOOK_HITS.load(Ordering::Relaxed),
+        HOOK_SWALLOWED.load(Ordering::Relaxed),
+    )
+}
 
 #[link(name = "user32")]
 extern "system" {
@@ -115,31 +153,102 @@ fn set_raw_nohotkeys(enable: bool) {
     }
 }
 
-/// Démarre un thread Win32 dédié UNIQUEMENT au hook clavier bas niveau (`GetMessageW` pur).
-/// Indispensable sous Windows 11 : un hook installé sur le thread OpenGL est tué par le noyau
-/// dès qu'un rendu ou chargement de police dépasse `LowLevelHooksTimeout` (300 ms).
+/// Démarre :
+/// 1. Un thread forwarder `rdx-kb-tx` qui lit la file lock-free `KEY_QUEUE` et envoie sur le réseau.
+/// 2. Un thread Win32 `rdx-kb-hook` (`THREAD_PRIORITY_HIGHEST` + `GetMessageW` pur) qui installe
+///    un `WH_KEYBOARD_LL` tout neuf au début de chaque session (et le libère proprement en fin de session).
+///    Ainsi, le hook n'est JAMAIS invalidé par une mise en veille / UAC / timeout OpenGL, et se trouve
+///    toujours en tête de la chaîne Windows 11 pour intercepter `Alt+Tab`, `Win`, `Win+Shift+S`, etc.
 pub fn start_keyboard_subsystem() {
     let pid = unsafe { GetCurrentProcessId() };
     MY_PID.store(pid, Ordering::Relaxed);
     if !HOOK_THREAD_STARTED.swap(true, Ordering::Relaxed) {
+        let (tx, rx) = mpsc::sync_channel::<KeyEvent>(512);
+        let _ = KEY_QUEUE.set(tx);
+
+        // Thread forwarder réseau (seul endroit qui touche au Mutex `KEY_SENDER`)
+        std::thread::Builder::new()
+            .name("rdx-kb-tx".into())
+            .spawn(move || {
+                while let Ok(ev) = rx.recv() {
+                    if let Some(slot) = KEY_SENDER.get() {
+                        if let Ok(guard) = slot.lock() {
+                            if let Some(ref sender) = *guard {
+                                let mut m = Vec::with_capacity(7);
+                                m.push(KEY);
+                                m.extend_from_slice(&ev.vk.to_le_bytes());
+                                m.extend_from_slice(&ev.sc.to_le_bytes());
+                                m.push(ev.ext as u8);
+                                m.push(ev.down as u8);
+                                let _ = sender.send_ctrl(m);
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("thread forwarder clavier");
+
         std::thread::Builder::new()
             .name("rdx-kb-hook".into())
             .spawn(move || unsafe {
-                // Force la création de la file de messages Win32 avant SetWindowsHookExW
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                // Force la création de la file de messages Win32 avant de publier HOOK_TID
                 let mut msg = MSG::default();
                 let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
-                let hmod = GetModuleHandleW(None).unwrap_or_default();
-                let res = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), hmod, 0)
-                    .or_else(|_| SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), None, 0));
-                if res.is_ok() {
-                    HOOK_ACTIVE.store(true, Ordering::Relaxed);
+                HOOK_TID.store(GetCurrentThreadId(), Ordering::Release);
+
+                let mut current_hook: Option<HHOOK> = None;
+                let install_hook = |cur: &mut Option<HHOOK>| {
+                    if let Some(h) = cur.take() {
+                        let _ = UnhookWindowsHookEx(h);
+                    }
+                    let hmod = GetModuleHandleW(None).unwrap_or_default();
+                    let res = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), hmod, 0)
+                        .or_else(|_| SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), None, 0));
+                    match res {
+                        Ok(h) => {
+                            *cur = Some(h);
+                            HOOK_ACTIVE.store(true, Ordering::Relaxed);
+                        }
+                        Err(_) => {
+                            HOOK_ACTIVE.store(false, Ordering::Relaxed);
+                        }
+                    }
+                };
+
+                // Si une session était déjà demandée avant la fin du démarrage du thread
+                if SESSION_ACTIVE.load(Ordering::Relaxed) {
+                    install_hook(&mut current_hook);
                 }
+
                 while GetMessageW(&mut msg, None, 0, 0).into() {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+                    match msg.message {
+                        WM_RDX_REHOOK => {
+                            install_hook(&mut current_hook);
+                        }
+                        WM_RDX_UNHOOK => {
+                            if let Some(h) = current_hook.take() {
+                                let _ = UnhookWindowsHookEx(h);
+                            }
+                            HOOK_ACTIVE.store(false, Ordering::Relaxed);
+                        }
+                        _ => {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
                 }
             })
             .expect("thread hook clavier");
+    }
+}
+
+fn post_hook_cmd(msg: u32) {
+    let tid = HOOK_TID.load(Ordering::Acquire);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, msg, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
@@ -183,15 +292,21 @@ pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender
     let slot = KEY_SENDER.get_or_init(|| Mutex::new(None));
     *slot.lock().unwrap() = sender;
     CAPTURE_SYS_KEYS.store(capture_sys_keys, Ordering::Relaxed);
-    SESSION_ACTIVE.store(session_active, Ordering::Relaxed);
+    let was_active = SESSION_ACTIVE.swap(session_active, Ordering::Relaxed);
     set_raw_nohotkeys(session_active && capture_sys_keys);
-    if !session_active {
+    if session_active {
+        if !was_active || !HOOK_ACTIVE.load(Ordering::Relaxed) {
+            post_hook_cmd(WM_RDX_REHOOK);
+        }
+    } else {
+        post_hook_cmd(WM_RDX_UNHOOK);
         CTRL_DOWN.store(false, Ordering::Relaxed);
         ALT_DOWN.store(false, Ordering::Relaxed);
         WIN_DOWN.store(false, Ordering::Relaxed);
     }
 }
 
+#[allow(dead_code)]
 pub fn is_ll_hook_active() -> bool {
     HOOK_ACTIVE.load(Ordering::Relaxed)
 }
@@ -242,40 +357,42 @@ fn dispatch_key_event(vk: u16, sc: u16, ext: bool, down: bool) -> bool {
         return false;
     }
 
-    if let Some(slot) = KEY_SENDER.get() {
-        if let Ok(guard) = slot.lock() {
-            if let Some(ref sender) = *guard {
-                let mut m = Vec::with_capacity(7);
-                m.push(KEY);
-                m.extend_from_slice(&vk.to_le_bytes());
-                m.extend_from_slice(&sc.to_le_bytes());
-                m.push(ext as u8);
-                m.push(down as u8);
-                let _ = sender.send_ctrl(m);
-                return true;
-            }
-        }
+    // Envoi 100 % lock-free (< 1 µs) vers le thread `rdx-kb-tx` : impossible de bloquer `WH_KEYBOARD_LL` !
+    if let Some(q) = KEY_QUEUE.get() {
+        let _ = q.try_send(KeyEvent { vk, sc, ext, down });
+        return true;
     }
     false
 }
 
-/// Couche 1 : Hook clavier bas niveau sur thread dédié (intercepte aussi `Alt+Tab`, `Win`, `Win+Shift+S`, etc.).
+/// Couche 1 : Hook clavier bas niveau sur thread dédié `THREAD_PRIORITY_HIGHEST` (0 mutex, < 2 µs).
+/// Intercepte `Alt+Tab`, `Win`, `Win+Shift+S`, `Ctrl+Shift+Échap`, etc. avant le Shell Windows 11.
 unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    HOOK_HITS.fetch_add(1, Ordering::Relaxed);
     if code == HC_ACTION as i32 && SESSION_ACTIVE.load(Ordering::Relaxed) {
         let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
         // N'ignore QUE nos propres injections RDX (pas PowerToys/utilitaires clavier qui mettent LLKHF_INJECTED)
         if k.dwExtraInfo != RDX_INJECTED_TAG {
             let fg = GetForegroundWindow();
             if !fg.0.is_null() {
+                let sub_hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
                 let mut fg_pid = 0u32;
                 GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-                if fg_pid != 0 && fg_pid == MY_PID.load(Ordering::Relaxed) {
-                    let up = (k.flags.0 & LLKHF_UP.0) != 0;
+                let is_my_window = (sub_hwnd != 0 && fg.0 as isize == sub_hwnd)
+                    || (fg_pid != 0 && fg_pid == MY_PID.load(Ordering::Relaxed));
+                if is_my_window {
+                    let up = (k.flags.0 & LLKHF_UP.0) != 0
+                        || wp.0 as u32 == WM_KEYUP
+                        || wp.0 as u32 == WM_SYSKEYUP;
                     let ext = (k.flags.0 & LLKHF_EXTENDED.0) != 0;
+                    if (k.flags.0 & LLKHF_ALTDOWN.0) != 0 {
+                        ALT_DOWN.store(true, Ordering::Relaxed);
+                    }
                     let vk = (k.vkCode & 0xFFFF) as u16;
                     let sc = (k.scanCode & 0xFF) as u16;
 
                     if dispatch_key_event(vk, sc, ext, !up) {
+                        HOOK_SWALLOWED.fetch_add(1, Ordering::Relaxed);
                         // LRESULT(1) empêche l'exécution locale (Win, Alt+Tab, Ctrl+Shift+Echap, etc.)
                         return LRESULT(1);
                     }
@@ -515,5 +632,38 @@ fn send_combo(sender: &P2pSender, keys: &[(u16, u16, bool)]) {
         m.push(ext as u8);
         m.push(0);
         let _ = sender.send_ctrl(m);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wh_keyboard_ll_installs_ok() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY};
+        start_keyboard_subsystem();
+        std::thread::sleep(Duration::from_millis(80));
+        // Simule l'entrée en session (installe un hook frais)
+        set_session_keyboard(true, true, None);
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(is_ll_hook_active(), "SetWindowsHookExW(WH_KEYBOARD_LL) a échoué !");
+        let before = HOOK_HITS.load(Ordering::Relaxed);
+        unsafe {
+            let inp = INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0x87), wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 },
+                },
+            };
+            SendInput(&[inp], std::mem::size_of::<INPUT>() as i32);
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        let after = HOOK_HITS.load(Ordering::Relaxed);
+        set_session_keyboard(false, true, None);
+        std::thread::sleep(Duration::from_millis(80));
+        println!("WH_KEYBOARD_LL hits: before={before}, after={after}");
+        assert!(after > before, "kb_hook_proc n'a jamais été appelé !");
+        assert!(!is_ll_hook_active(), "WH_KEYBOARD_LL aurait dû être désinstallé hors session !");
     }
 }

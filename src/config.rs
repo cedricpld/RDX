@@ -65,6 +65,7 @@ pub fn save(c: &Conf) -> Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn get(c: &Conf, k: &str) -> Result<String> {
     c.get(k).cloned().ok_or_else(|| anyhow!("paramètre `{k}` non configuré"))
 }

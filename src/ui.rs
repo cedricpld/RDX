@@ -82,7 +82,6 @@ pub struct RdxApp {
     page_enter_at: Instant,
     page_dir: f32,
     icons: IconCache,
-    logo_tex: Option<TextureHandle>,
 
     // Connexion (Viewer)
     saved_remotes: Vec<AuthorizedPeer>,
@@ -290,7 +289,6 @@ impl RdxApp {
             page_enter_at: Instant::now(),
             page_dir: 1.0,
             icons: IconCache::default(),
-            logo_tex: None,
 
             saved_remotes,
             new_remote_name: String::new(),
@@ -848,7 +846,12 @@ impl RdxApp {
                     // 2. Sécurité + Qualité réseau fusionnés sur une seule icône informative
                     let r_sig = Rect::from_min_size(Pos2::new(lx, rect.top() + 1.0), btn_sz);
                     let mode_str = if is_relay { "Relais chiffré E2EE" } else { "P2P Direct" };
-                    let hook_str = if viewer::is_ll_hook_active() { "Actif" } else { "Secours WndProc" };
+                    let (hook_ok, hook_hits, hook_swallowed) = viewer::hook_stats();
+                    let hook_str = if hook_ok {
+                        format!("Actif ({hook_swallowed}/{hook_hits} touches)")
+                    } else {
+                        "Secours WndProc".to_string()
+                    };
                     let sig_tip = format!(
                         "Chiffrement Noise_KK + 2FA vérifiée\n{mode_str} · {rtt} ms · {fps} FPS · {mbps:.1} Mbit/s\nHook clavier : {hook_str}"
                     );
@@ -909,13 +912,18 @@ impl RdxApp {
                         self.bar_drag_accum += d;
                         if self.is_fullscreen {
                             if self.bar_drag_accum.y >= 36.0 {
-                                // Décroche la fenêtre du plein écran exactement sous le curseur courant !
-                                let win_w = 1280.0_f32;
-                                let win_h = 760.0_f32;
-                                let outer_origin = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min).unwrap_or(Pos2::ZERO));
-                                let cur = pointer_pos.unwrap_or(drag_rect.center());
-                                let new_x = (outer_origin.x + cur.x - win_w * 0.5).max(0.0);
-                                let new_y = (outer_origin.y + cur.y - 18.0).max(0.0);
+                                // Décroche la fenêtre du plein écran exactement sous le curseur courant
+                                // (y compris sur un écran secondaire à coordonnées négatives, ex. portrait à gauche !).
+                                let win_w = (screen_rect.width() * 0.85).clamp(660.0, 1280.0);
+                                let win_h = (screen_rect.height() * 0.72).clamp(460.0, 760.0);
+                                let (new_x, new_y) = if let Some((cx, cy)) = viewer::cursor_screen_pos_px() {
+                                    let ppp = ctx.pixels_per_point().max(1.0);
+                                    (cx as f32 / ppp - win_w * 0.5, cy as f32 / ppp - 18.0)
+                                } else {
+                                    let outer_origin = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min).unwrap_or(Pos2::ZERO));
+                                    let cur = pointer_pos.unwrap_or(drag_rect.center());
+                                    (outer_origin.x + cur.x - win_w * 0.5, outer_origin.y + cur.y - 18.0)
+                                };
                                 self.bar_x_offset = 0.0;
                                 self.bar_drag_accum = Vec2::ZERO;
                                 self.set_fullscreen_mode(ctx, false);

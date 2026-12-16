@@ -42,6 +42,7 @@ pub fn window_icon() -> egui::IconData {
     }
 }
 
+#[allow(dead_code)]
 pub fn color_image(size: u32) -> egui::ColorImage {
     let rgba = render_rgba(size);
     egui::ColorImage::from_rgba_unmultiplied([size as usize, size as usize], &rgba)

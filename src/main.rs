@@ -73,8 +73,8 @@ fn acquire_single_instance() -> bool {
             tray::notify_existing_instance();
             return false;
         }
-        // Garde le handle vivant toute la durée du processus
-        std::mem::forget(h);
+        // Garde le handle vivant toute la durée du processus (HANDLE est Copy, ne pas le fermer)
+        let _ = h;
         true
     }
 }
