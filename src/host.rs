@@ -364,6 +364,7 @@ fn run_session(
             Ok(updated) => updated,
             Err(_) => {
                 cap = None;
+                switch_to_input_desktop();
                 std::thread::sleep(Duration::from_millis(80));
                 if let Ok(new_cap) = MultiCapturer::new(cur_mon, qparams.depth) {
                     cap = Some(new_cap);
@@ -753,6 +754,22 @@ fn handle_host_alt_tab(vk: u16, down: bool) -> (bool, Option<Vec<u8>>) {
         return (true, osd_pkt);
     }
     (false, None)
+}
+
+fn switch_to_input_desktop() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenInputDesktop(dwFlags: u32, fInherit: i32, dwDesiredAccess: u32) -> *mut core::ffi::c_void;
+        fn SetThreadDesktop(hDesktop: *mut core::ffi::c_void) -> i32;
+        fn CloseDesktop(hDesktop: *mut core::ffi::c_void) -> i32;
+    }
+    unsafe {
+        let hdesk = OpenInputDesktop(0, 0, 0x01FF);
+        if !hdesk.is_null() {
+            let _ = SetThreadDesktop(hdesk);
+            let _ = CloseDesktop(hdesk);
+        }
+    }
 }
 
 fn release_modifiers() {

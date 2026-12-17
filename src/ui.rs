@@ -458,21 +458,25 @@ impl RdxApp {
     }
 
     fn enter_session(&mut self, ctx: &egui::Context, sess: ActiveSession) {
-        viewer::sync_foreground_hwnd();
-        viewer::set_session_keyboard(true, self.capture_sys_keys, Some(sess.sender.clone()));
         self.totp_input.clear();
         self.remote_tex = None;
         self.uploaded_gen = 0;
         self.show_flyout_settings = false;
-        self.bar_reveal_until = Instant::now() + Duration::from_millis(2600);
-        self.session = Some(sess);
 
-        if self.start_fullscreen {
-            self.set_fullscreen_mode(ctx, true);
-        } else {
-            self.suppress_max_to_fs_until = Instant::now() + Duration::from_millis(450);
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1280.0, 760.0)));
-        }
+        let sess_arc = Arc::new(sess);
+        let start_fs = self.start_fullscreen;
+        let cap_sys = self.capture_sys_keys;
+        let ctx_w = ctx.clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        std::thread::Builder::new()
+            .name("remdx-stream-win".into())
+            .spawn(move || {
+                crate::stream_win::run_stream_window(sess_arc, start_fs, cap_sys);
+                ctx_w.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx_w.send_viewport_cmd(egui::ViewportCommand::Focus);
+                ctx_w.request_repaint();
+            })
+            .ok();
     }
 
     fn leave_session(&mut self, ctx: &egui::Context) {
@@ -2437,8 +2441,9 @@ impl RdxApp {
 
         ui.add_space(3.0);
 
-        // Mode avancé (Service Windows + écrans virtuels)
-        let elevated = crate::update::is_elevated();
+        // Mode avancé (Service Windows SYSTEM)
+        let svc_installed = crate::service::is_service_installed();
+        let mut do_install_svc = false;
         settings_row(
             ui,
             ctx,
@@ -2448,20 +2453,25 @@ impl RdxApp {
             tr(en, "Mode avancé (poste distant, admin requis)", "Advanced mode (remote host, admin required)"),
             tr(
                 en,
-                "Service Windows (écran verrouillé + UAC) et écrans virtuels calqués sur tes moniteurs locaux",
-                "Windows Service (lock screen + UAC) and virtual displays matching your local monitors",
+                "Service Windows SYSTEM (écran verrouillé + UAC + vrai Alt+Tab distant)",
+                "Windows SYSTEM Service (lock screen + UAC + native remote Alt+Tab)",
             ),
             160.0,
             |ui, icons, r| {
                 let br = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
-                let lbl = if elevated {
-                    tr(en, "Droits admin ✓", "Admin active ✓")
+                let lbl = if svc_installed {
+                    tr(en, "Service installé ✓", "Service installed ✓")
                 } else {
-                    tr(en, "Bientôt disponible", "Coming soon")
+                    tr(en, "Installer (Admin)", "Install (Admin)")
                 };
-                let _ = win11_neutral_btn_rect(ui, ctx, icons, br, None, lbl);
+                if win11_neutral_btn_rect(ui, ctx, icons, br, None, lbl) && !svc_installed {
+                    do_install_svc = true;
+                }
             },
         );
+        if do_install_svc {
+            crate::update::request_advanced_install();
+        }
 
         ui.add_space(3.0);
 

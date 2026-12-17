@@ -10,6 +10,8 @@ mod host;
 mod icon;
 mod net;
 mod proto;
+mod service;
+mod stream_win;
 mod tray;
 mod ui;
 mod update;
@@ -105,11 +107,26 @@ fn run(args: &[String]) -> Result<()> {
         ["install-service"] => {
             attach_parent_console();
             if !update::is_elevated() {
-                bail!("Droits administrateur requis pour le mode avancé.");
+                bail!("Droits administrateur requis pour installer le service RemDX.");
             }
-            // Étape 1 (préparation) : le service SYSTEM (écran verrouillé + écrans virtuels IddCx)
-            // arrive dans une prochaine version ; ce point d'entrée élevé est déjà en place.
-            println!("Mode avancé : droits admin confirmés. Service en préparation (prochaine version).");
+            service::install_service()?;
+            println!("RemDXService installé et démarré avec succès.");
+        }
+        ["uninstall-service"] => {
+            attach_parent_console();
+            if !update::is_elevated() {
+                bail!("Droits administrateur requis.");
+            }
+            service::uninstall_service()?;
+            println!("RemDXService supprimé.");
+        }
+        ["--service"] => {
+            service::run_windows_service();
+        }
+        ["--host-agent"] => {
+            let conf = config::load();
+            let mon = conf.get("default_monitor").and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+            let _ = host::run_cli(mon);
         }
         ["init"] => {
             let (_, _, pub_hex) = config::ensure_identity()?;
