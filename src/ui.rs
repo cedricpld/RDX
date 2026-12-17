@@ -135,6 +135,7 @@ pub struct RdxApp {
     start_hidden_in_tray: bool,
     lang_en: bool,
     dev_hud: bool,
+    service_installed: bool,
     quitting: bool,
     _tray: TrayGuard,
 }
@@ -280,6 +281,7 @@ impl RdxApp {
         let show_cursor = conf.get("show_remote_cursor").map(|v| v == "1").unwrap_or(false);
         let lang_en = conf.get("lang").map(|v| v.eq_ignore_ascii_case("en")).unwrap_or(false);
         let dev_hud = conf.get("dev_hud").map(|v| v == "1").unwrap_or(false);
+        let service_installed = crate::service::is_service_installed();
         tray::set_english(lang_en);
         viewer::set_dev_mode(dev_hud);
         let cap_sys = conf.get("capture_sys_keys").map(|v| v != "0").unwrap_or(true);
@@ -351,6 +353,7 @@ impl RdxApp {
             start_hidden_in_tray: start_in_tray,
             lang_en,
             dev_hud,
+            service_installed,
             quitting: false,
             _tray: tray_guard,
         }
@@ -1511,9 +1514,9 @@ impl RdxApp {
                             });
                         });
                         ui.add_space(4.0);
-                        // Badge d'état discret (Portable vs Avancé Admin)
-                        let (badge_txt, badge_col) = if crate::update::is_elevated() {
-                            (tr(en, "Mode avancé · Admin", "Advanced · Admin"), W_OK)
+                        // Badge d'état discret (Portable vs Mode avancé Service/Admin)
+                        let (badge_txt, badge_col) = if self.service_installed || crate::update::is_elevated() {
+                            (tr(en, "Mode avancé · Service", "Advanced · Service"), W_OK)
                         } else {
                             (tr(en, "Mode portable", "Portable mode"), W_SUBTEXT)
                         };
@@ -2438,7 +2441,7 @@ impl RdxApp {
         ui.add_space(3.0);
 
         // Mode avancé (Service Windows SYSTEM)
-        let svc_installed = crate::service::is_service_installed();
+        let svc_installed = self.service_installed;
         let mut do_install_svc = false;
         settings_row(
             ui,
@@ -2455,18 +2458,19 @@ impl RdxApp {
             160.0,
             |ui, icons, r| {
                 let br = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
-                let lbl = if svc_installed {
-                    tr(en, "Service installé ✓", "Service installed ✓")
+                let (ic, lbl) = if svc_installed {
+                    (Some(Lucide::Check), tr(en, "Service installé", "Service installed"))
                 } else {
-                    tr(en, "Installer (Admin)", "Install (Admin)")
+                    (None, tr(en, "Installer (Admin)", "Install (Admin)"))
                 };
-                if win11_neutral_btn_rect(ui, ctx, icons, br, None, lbl) && !svc_installed {
+                if win11_neutral_btn_rect(ui, ctx, icons, br, ic, lbl) && !svc_installed {
                     do_install_svc = true;
                 }
             },
         );
         if do_install_svc {
             crate::update::request_advanced_install();
+            self.service_installed = crate::service::is_service_installed();
         }
 
         ui.add_space(3.0);

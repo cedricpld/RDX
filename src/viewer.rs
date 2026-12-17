@@ -543,6 +543,7 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
     HOOK_HITS.fetch_add(1, Ordering::Relaxed);
     if code != HC_ACTION as i32 {
         HOOK_DIAG.store(1, Ordering::Relaxed);
+        push_dev_event(format!("SKIP(d=1) code={code}"));
         return CallNextHookEx(None, code, wp, lp);
     }
     if !SESSION_ACTIVE.load(Ordering::Relaxed) {
@@ -553,6 +554,7 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
     // N'ignore QUE nos propres injections RDX (pas PowerToys/utilitaires clavier qui mettent LLKHF_INJECTED)
     if k.dwExtraInfo == RDX_INJECTED_TAG {
         HOOK_DIAG.store(3, Ordering::Relaxed);
+        push_dev_event(format!("SKIP(d=3) vk=0x{:02X} extra=0x{:X} flags=0x{:X}", k.vkCode & 0xFFFF, k.dwExtraInfo, k.flags.0));
         return CallNextHookEx(None, code, wp, lp);
     }
 
@@ -660,9 +662,10 @@ unsafe extern "system" fn subclass_wnd_proc(
                 WND_HITS.fetch_add(1, Ordering::Relaxed);
                 if DEV_MODE.load(Ordering::Relaxed) {
                     push_dev_event(format!(
-                        "WNDPROC vk=0x{vk:02X} {} f={}",
+                        "WNDPROC vk=0x{vk:02X} {} f={} hits={}",
                         if down { "DN" } else { "UP" },
-                        WINDOW_FOCUSED.load(Ordering::Relaxed) as u8
+                        WINDOW_FOCUSED.load(Ordering::Relaxed) as u8,
+                        HOOK_HITS.load(Ordering::Relaxed),
                     ));
                 }
                 if dispatch_key_event(vk, sc, ext, down) {
