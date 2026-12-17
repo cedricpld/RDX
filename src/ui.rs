@@ -1188,63 +1188,122 @@ impl RdxApp {
             }
         }
 
-        // Sélecteur visuel Alt+Tab distant façon Windows 11 (maintenir Alt + appuyer plusieurs fois sur Tab)
+        // Sélecteur visuel Alt+Tab distant style Windows 11 (grille de tuiles)
         let osd_snap = self
             .session
             .as_ref()
             .and_then(|s| s.alttab_osd.lock().ok().and_then(|g| g.clone()));
         if let Some((sel_idx, titles)) = osd_snap {
+            fn sanitize_win_title(raw: &str) -> String {
+                let mut out = String::with_capacity(raw.len());
+                for ch in raw.chars() {
+                    match ch {
+                        '\u{2014}' | '\u{2013}' | '\u{2212}' => out.push('-'),
+                        '\u{2018}' | '\u{2019}' => out.push('\''),
+                        '\u{201C}' | '\u{201D}' => out.push('"'),
+                        '\u{2026}' => out.push_str("..."),
+                        '\u{2022}' | '\u{00B7}' => out.push('-'),
+                        '\u{00A0}' | '\t' | '\r' | '\n' => out.push(' '),
+                        '\u{200B}'..='\u{200F}' | '\u{FEFF}' => {}
+                        c if c.is_control() => {}
+                        // Garde ASCII + Latin-1 / Latin Extended (accents FR/EU) ; filtre les emojis non supportés par la police egui
+                        c if (c as u32) <= 0x024F => out.push(c),
+                        _ => {}
+                    }
+                }
+                out.split_whitespace().collect::<Vec<_>>().join(" ")
+            }
             egui::Area::new(Id::new("remdx_alttab_osd"))
                 .order(egui::Order::Foreground)
                 .interactable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     egui::Frame::none()
-                        .fill(Color32::from_rgba_unmultiplied(28, 28, 28, 244))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(72, 72, 72)))
-                        .rounding(Rounding::same(10.0))
-                        .inner_margin(Margin::symmetric(18.0, 14.0))
+                        .fill(Color32::from_rgba_unmultiplied(30, 30, 30, 242))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(68, 68, 68)))
+                        .rounding(Rounding::same(12.0))
+                        .shadow(egui::Shadow {
+                            offset: Vec2::new(0.0, 12.0),
+                            blur: 28.0,
+                            spread: 0.0,
+                            color: Color32::from_black_alpha(150),
+                        })
+                        .inner_margin(Margin::symmetric(16.0, 14.0))
                         .show(ui, |ui| {
-                            ui.set_min_width(340.0);
-                            ui.set_max_width(520.0);
-                            ui.label(
-                                RichText::new(tr(
-                                    self.lang_en,
-                                    "Basculer de fenêtre (PC distant)",
-                                    "Switch window (Remote PC)",
-                                ))
-                                .size(11.5)
-                                .color(W_SUBTEXT),
-                            );
-                            ui.add_space(6.0);
-                            for (i, t) in titles.iter().enumerate() {
-                                let is_sel = i == sel_idx;
-                                let bg = if is_sel {
-                                    Color32::from_rgba_unmultiplied(76, 194, 255, 36)
-                                } else {
-                                    Color32::TRANSPARENT
-                                };
-                                let border = if is_sel {
-                                    Stroke::new(1.0_f32, W_ACCENT)
-                                } else {
-                                    Stroke::NONE
-                                };
-                                egui::Frame::none()
-                                    .fill(bg)
-                                    .stroke(border)
-                                    .rounding(Rounding::same(6.0))
-                                    .inner_margin(Margin::symmetric(10.0, 7.0))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        let fg = if is_sel { W_TEXT } else { W_SUBTEXT };
-                                        let label = if is_sel {
-                                            RichText::new(t).size(13.0).strong().color(fg)
+                            let cols = titles.len().clamp(1, 4);
+                            let tile_w = 188.0_f32;
+                            let tile_h = 88.0_f32;
+                            let gap = 10.0_f32;
+                            for (row_idx, chunk) in titles.chunks(cols).enumerate() {
+                                if row_idx > 0 {
+                                    ui.add_space(gap);
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = gap;
+                                    for (j, raw_t) in chunk.iter().enumerate() {
+                                        let i = row_idx * cols + j;
+                                        let is_sel = i == sel_idx;
+                                        let clean = sanitize_win_title(raw_t);
+                                        let display_title = if clean.is_empty() {
+                                            raw_t.trim().to_string()
                                         } else {
-                                            RichText::new(t).size(12.5).color(fg)
+                                            clean
                                         };
-                                        ui.add(egui::Label::new(label).truncate());
-                                    });
-                                ui.add_space(2.0);
+                                        let (app_name, doc_title) = match display_title.rsplit_once(" - ") {
+                                            Some((doc, app)) if !app.is_empty() && !doc.is_empty() => (app, Some(doc)),
+                                            _ => (display_title.as_str(), None),
+                                        };
+                                        let bg = if is_sel {
+                                            Color32::from_rgba_unmultiplied(52, 58, 66, 250)
+                                        } else {
+                                            Color32::from_rgba_unmultiplied(40, 40, 40, 235)
+                                        };
+                                        let border = if is_sel {
+                                            Stroke::new(2.0_f32, W_ACCENT)
+                                        } else {
+                                            Stroke::new(1.0_f32, Color32::from_rgb(58, 58, 58))
+                                        };
+                                        egui::Frame::none()
+                                            .fill(bg)
+                                            .stroke(border)
+                                            .rounding(Rounding::same(8.0))
+                                            .inner_margin(Margin::symmetric(10.0, 8.0))
+                                            .show(ui, |ui| {
+                                                ui.set_min_size(Vec2::new(tile_w, tile_h));
+                                                ui.set_max_size(Vec2::new(tile_w, tile_h));
+                                                ui.vertical(|ui| {
+                                                    ui.horizontal(|ui| {
+                                                        let mon_tex = self.icons.get(ctx, Lucide::Monitor);
+                                                        ui.add(
+                                                            egui::Image::new(&mon_tex)
+                                                                .fit_to_exact_size(Vec2::splat(13.0))
+                                                                .tint(if is_sel { W_ACCENT } else { W_SUBTEXT }),
+                                                        );
+                                                        ui.add_space(2.0);
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(app_name)
+                                                                    .size(12.0)
+                                                                    .strong()
+                                                                    .color(if is_sel { W_TEXT } else { Color32::from_rgb(220, 220, 220) }),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    });
+                                                    ui.add_space(6.0);
+                                                    let sub = doc_title.unwrap_or(app_name);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(sub)
+                                                                .size(11.0)
+                                                                .color(if is_sel { Color32::from_rgb(210, 225, 240) } else { W_SUBTEXT }),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                });
+                                            });
+                                    }
+                                });
                             }
                         });
                 });

@@ -493,10 +493,18 @@ fn inject_input(m: &[u8], desk: RECT) -> Result<Option<Vec<u8>>> {
                 let full_sc = if ext { 0xE000 | (sc as u32) } else { sc as u32 };
                 vk = unsafe { MapVirtualKeyW(full_sc, MAPVK_VSC_TO_VK_EX) as u16 };
             }
-            let (consumed, osd_pkt) = handle_host_alt_tab(vk, down);
-            out_pkt = osd_pkt;
-            if consumed {
-                return Ok(out_pkt);
+            // En mode service SYSTEM (--host-agent), SendInput a les privilèges pour déclencher
+            // le sélecteur natif Windows 11 (avec aperçus). En mode portable, on utilise le HUD RDX.
+            static IS_SYSTEM_AGENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let is_system = *IS_SYSTEM_AGENT.get_or_init(|| {
+                std::env::args().any(|a| a == "--host-agent")
+            });
+            if !is_system {
+                let (consumed, osd_pkt) = handle_host_alt_tab(vk, down);
+                out_pkt = osd_pkt;
+                if consumed {
+                    return Ok(out_pkt);
+                }
             }
             let mut flags = KEYBD_EVENT_FLAGS(0);
             if vk == 0 {

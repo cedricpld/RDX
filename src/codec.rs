@@ -272,17 +272,10 @@ fn encode_lossless_rect(surf: &CapturedSurface, stride_w: usize, job: SpanJob, d
             let mut prev = 0u16;
             for y in job.y..job.y + job.h {
                 let row = &surf.rgba8[(y * stride_w + job.x) * 4..(y * stride_w + job.x + job.w) * 4];
-                for (dx, px) in row.chunks_exact(4).enumerate() {
-                    // Dithering fractionnaire exact du reste modulo 255 :
-                    // Luminosité moyenne E[out] == c au centième près sur tous les tons sombres/clairs,
-                    // noir pur (0) et blanc pur (255) sans bruit, et R == G == B strict sur chaque pixel gris.
-                    let th = BAYER4[y & 3][(job.x + dx) & 3] as u32 * 255 + 127;
-                    let quant5 = |c: u8| -> u16 {
-                        let prod = c as u32 * 31;
-                        let q = (prod / 255) as u16;
-                        let rem = prod % 255;
-                        (q + ((rem * 16 > th) as u16)).min(31)
-                    };
+                for px in row.chunks_exact(4) {
+                    // Arrondi symétrique pur sans dithering Bayer : aplats 100 % uniformes (zéro quadrillage),
+                    // R == G == B strict sur chaque gris neutre et compression LZ4 optimale.
+                    let quant5 = |c: u8| -> u16 { ((c as u32 * 31 + 127) / 255) as u16 };
                     let v = (quant5(px[0]) << 10) | (quant5(px[1]) << 5) | quant5(px[2]);
                     let delta = v.wrapping_sub(prev);
                     prev = v;

@@ -25,10 +25,11 @@
   - **Channel 1 (video)**: multi-threaded (`rayon`) hybrid 60/120 FPS codec with automatic lossless refinement when still, selective ACK (SACK), and anti-bufferbloat pacing.
 - **Color accuracy & multi-monitor**:
   - Per-Monitor DPI V2, all resolutions, aspect ratios (16:9, 16:10, 21:9, 4:3), and DXGI orientations (**Landscape, Portrait 90°/270°, 180°**, or **All displays**).
-  - Switchable color depth: **8-bpc** (32-bit sRGB), **10-bpc**, **12-bpc**, and **16-bit** neutral 5:5:5.
-- **Native Windows 11 UX**:
-  - Single portable `.exe` (no admin rights required), system tray integration, FR/EN interface, and auto-update via GitHub Releases.
-  - Auto-hiding RDP-style top bar in fullscreen, bidirectional clipboard (text, screenshots, small files ≤ 10 MB), and full system shortcut capture (`Win`, `Alt+Tab`, `Win+Shift+S`).
+  - Switchable color depth: **8-bpc** (32-bit sRGB), **10-bpc**, **12-bpc**, and **16-bit** neutral 5:5:5 with uniform lossless flat colors.
+- **Native Windows 11 UX & full keyboard capture**:
+  - Single portable `.exe` (no admin rights required), system tray integration, FR/EN interface, remote cursor shape sync, and auto-update via GitHub Releases.
+  - Auto-hiding RDP-style top bar in fullscreen, bidirectional clipboard (text, screenshots, small files ≤ 10 MB), and isolated low-level keyboard hook capturing `Alt+Tab`, `Win`, `Win+Shift+S`, volume, and media keys without triggering them locally.
+  - **Optional Advanced Mode (Windows `SYSTEM` service)**: unlock the remote PC from the lock screen, interact with UAC admin prompts, and trigger the native Windows 11 `Alt+Tab` switcher with live window previews (portable mode uses a built-in Windows 11-style `Alt+Tab` tile HUD).
 
 ## Quick Start
 1. Download `remdx.exe` from the [Latest Release](https://github.com/cedricpld/RemDX/releases/latest) (or run `install.bat` to build locally).
