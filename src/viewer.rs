@@ -239,6 +239,7 @@ extern "system" {
 }
 
 /// Demande au noyau Windows de désactiver les touches système locales (touche Windows) sur notre fenêtre.
+#[allow(dead_code)]
 fn set_raw_nohotkeys(enable: bool) {
     let hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
     if hwnd == 0 {
@@ -446,7 +447,6 @@ pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender
     *slot.lock().unwrap() = sender;
     CAPTURE_SYS_KEYS.store(capture_sys_keys, Ordering::Relaxed);
     let was_active = SESSION_ACTIVE.swap(session_active, Ordering::Relaxed);
-    set_raw_nohotkeys(session_active && capture_sys_keys);
     if session_active {
         if !was_active || !HOOK_ACTIVE.load(Ordering::Relaxed) {
             post_hook_cmd(WM_RDX_REHOOK);
