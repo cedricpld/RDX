@@ -232,39 +232,6 @@ extern "system" {
 const GWLP_WNDPROC_IDX: i32 = -4;
 const RDX_INJECTED_TAG: usize = 0x5244_5831;
 
-#[repr(C)]
-struct RawInputDevice {
-    usage_page: u16,
-    usage: u16,
-    flags: u32,
-    hwnd_target: *mut core::ffi::c_void,
-}
-
-#[link(name = "user32")]
-extern "system" {
-    fn RegisterRawInputDevices(pRawInputDevices: *const RawInputDevice, uiNumDevices: u32, cbSize: u32) -> i32;
-}
-
-/// Demande au noyau Windows de désactiver les touches système locales (touche Windows) sur notre fenêtre.
-#[allow(dead_code)]
-fn set_raw_nohotkeys(enable: bool) {
-    let hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
-    if hwnd == 0 {
-        return;
-    }
-    const RIDEV_NOHOTKEYS: u32 = 0x0000_0200;
-    const RIDEV_REMOVE: u32 = 0x0000_0001;
-    let rid = RawInputDevice {
-        usage_page: 0x01, // Generic Desktop Controls
-        usage: 0x06,      // Keyboard
-        flags: if enable { RIDEV_NOHOTKEYS } else { RIDEV_REMOVE },
-        hwnd_target: if enable { hwnd as *mut _ } else { std::ptr::null_mut() },
-    };
-    unsafe {
-        let _ = RegisterRawInputDevices(&rid, 1, std::mem::size_of::<RawInputDevice>() as u32);
-    }
-}
-
 /// Démarre :
 /// 1. Un thread forwarder `rdx-kb-tx` qui lit la file lock-free `KEY_QUEUE` et envoie sur le réseau.
 /// 2. Un thread Win32 `rdx-kb-hook` (`THREAD_PRIORITY_HIGHEST` + `GetMessageW` pur) qui installe
@@ -458,7 +425,6 @@ pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender
     *slot.lock().unwrap() = sender;
     CAPTURE_SYS_KEYS.store(capture_sys_keys, Ordering::Relaxed);
     let was_active = SESSION_ACTIVE.swap(session_active, Ordering::Relaxed);
-    set_raw_nohotkeys(session_active && capture_sys_keys);
     if session_active {
         push_dev_event(format!("SESSION_START cap_sys={}", capture_sys_keys as u8));
         if !was_active || !HOOK_ACTIVE.load(Ordering::Relaxed) {
