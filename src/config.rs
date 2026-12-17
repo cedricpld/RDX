@@ -8,16 +8,31 @@ use std::path::PathBuf;
 use windows::Win32::Foundation::{LocalFree, HLOCAL};
 use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB};
 
+const CRYPTPROTECT_LOCAL_MACHINE: u32 = 0x04;
+
+pub fn service_dir() -> PathBuf {
+    PathBuf::from(r"C:\ProgramData\RemDX")
+}
+
+fn is_host_agent() -> bool {
+    static IS_AGENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS_AGENT.get_or_init(|| std::env::args().any(|a| a == "--host-agent"))
+}
+
 pub fn dir() -> PathBuf {
-    let d = match std::env::var("RDX_DIR") {
-        Ok(p) => PathBuf::from(p),
-        Err(_) => PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("RDX"),
+    let d = if is_host_agent() {
+        service_dir()
+    } else {
+        match std::env::var("RDX_DIR") {
+            Ok(p) => PathBuf::from(p),
+            Err(_) => PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("RDX"),
+        }
     };
     let _ = std::fs::create_dir_all(&d);
     d
 }
 
-fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>> {
+fn dpapi(data: &[u8], protect: bool, flags: u32) -> Result<Vec<u8>> {
     unsafe {
         let inb = CRYPT_INTEGER_BLOB {
             cbData: data.len() as u32,
@@ -25,7 +40,7 @@ fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>> {
         };
         let mut out = CRYPT_INTEGER_BLOB::default();
         if protect {
-            CryptProtectData(&inb, None, None, None, None, 0, &mut out)?;
+            CryptProtectData(&inb, None, None, None, None, flags, &mut out)?;
         } else {
             CryptUnprotectData(&inb, None, None, None, None, 0, &mut out)?;
         }
@@ -36,13 +51,39 @@ fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>> {
 }
 
 pub fn save_secret(name: &str, data: &[u8]) -> Result<()> {
-    std::fs::write(dir().join(name), dpapi(data, true)?)?;
+    let flags = if is_host_agent() { CRYPTPROTECT_LOCAL_MACHINE } else { 0 };
+    std::fs::write(dir().join(name), dpapi(data, true, flags)?)?;
+    if !is_host_agent() && service_dir().exists() {
+        if let Ok(enc) = dpapi(data, true, CRYPTPROTECT_LOCAL_MACHINE) {
+            let _ = std::fs::write(service_dir().join(name), enc);
+        }
+    }
     Ok(())
 }
 
 pub fn load_secret(name: &str) -> Result<Vec<u8>> {
     let raw = std::fs::read(dir().join(name)).with_context(|| format!("{name} introuvable"))?;
-    dpapi(&raw, false)
+    dpapi(&raw, false, 0)
+}
+
+/// Synchronise la config utilisateur (`%APPDATA%\RDX`) vers `C:\ProgramData\RemDX`
+/// en rechiffrant les secrets avec `CRYPTPROTECT_LOCAL_MACHINE` afin que le service `SYSTEM`
+/// puisse les lire et accepter les connexions (écran verrouillé, UAC, vrai Alt+Tab).
+pub fn sync_to_service_dir() -> Result<()> {
+    let sdir = service_dir();
+    std::fs::create_dir_all(&sdir).context("création C:\\ProgramData\\RemDX")?;
+    let udir = dir();
+    let ucfg = udir.join("config.txt");
+    if ucfg.exists() {
+        std::fs::copy(&ucfg, sdir.join("config.txt")).context("copie config.txt")?;
+    }
+    for name in ["identity.key", "totp.secret"] {
+        if let Ok(plain) = load_secret(name) {
+            let enc = dpapi(&plain, true, CRYPTPROTECT_LOCAL_MACHINE)?;
+            std::fs::write(sdir.join(name), enc)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn has_secret(name: &str) -> bool {
@@ -61,7 +102,10 @@ pub fn load() -> Conf {
 
 pub fn save(c: &Conf) -> Result<()> {
     let s: String = c.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
-    std::fs::write(dir().join("config.txt"), s)?;
+    std::fs::write(dir().join("config.txt"), &s)?;
+    if !is_host_agent() && service_dir().exists() {
+        let _ = std::fs::write(service_dir().join("config.txt"), &s);
+    }
     Ok(())
 }
 

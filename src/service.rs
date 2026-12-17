@@ -47,7 +47,18 @@ pub fn is_service_installed() -> bool {
         .unwrap_or(false)
 }
 
+pub fn is_service_running() -> bool {
+    Command::new("sc.exe")
+        .args(["query", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("RUNNING"))
+        .unwrap_or(false)
+}
+
 pub fn install_service() -> Result<()> {
+    // Synchronise la config & clés DPAPI (LOCAL_MACHINE) dans C:\ProgramData\RemDX pour le service SYSTEM
+    crate::config::sync_to_service_dir()?;
     let cur = std::env::current_exe().context("exe courant introuvable")?;
     let dir = install_dir();
     std::fs::create_dir_all(&dir).context("création C:\\Program Files\\RemDX")?;

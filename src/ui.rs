@@ -402,6 +402,12 @@ impl RdxApp {
         if let Some(h) = self.host_handle.take() {
             h.stop();
         }
+        // Si le service Windows SYSTEM (Mode avancé) tourne déjà, ne pas lancer de 2e hôte utilisateur
+        // qui volerait la connexion sur le serveur de signalisation.
+        if crate::service::is_service_running() {
+            tray::set_host_active(true);
+            return;
+        }
         match host::spawn_background(self.default_monitor) {
             Ok(h) => {
                 self.host_handle = Some(h);
