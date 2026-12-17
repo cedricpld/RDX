@@ -288,7 +288,9 @@ fn run_session(
                     if let Some((nx, ny)) = latest_mouse.take() {
                         inject_mouse_move(nx, ny, desk);
                     }
-                    let _ = inject_input(&ctrl, desk);
+                    if let Ok(Some(reply_pkt)) = inject_input(&ctrl, desk) {
+                        let _ = link.send_ctrl(reply_pkt);
+                    }
                 }
             }
         }
@@ -451,8 +453,9 @@ fn inject_mouse_move(nx: u16, ny: u16, desk: RECT) {
     ));
 }
 
-fn inject_input(m: &[u8], desk: RECT) -> Result<()> {
+fn inject_input(m: &[u8], desk: RECT) -> Result<Option<Vec<u8>>> {
     let mut r = Rd::new(m);
+    let mut out_pkt = None;
     match r.u8()? {
         MOUSE_MOVE => {
             inject_mouse_move(r.u16()?, r.u16()?, desk);
@@ -470,7 +473,7 @@ fn inject_input(m: &[u8], desk: RECT) -> Result<()> {
                 (3, false) => (MOUSEEVENTF_XUP, 1),
                 (4, true) => (MOUSEEVENTF_XDOWN, 2),
                 (4, false) => (MOUSEEVENTF_XUP, 2),
-                _ => return Ok(()),
+                _ => return Ok(None),
             };
             send_input(mouse_input(0, 0, data, flags));
         }
@@ -489,8 +492,10 @@ fn inject_input(m: &[u8], desk: RECT) -> Result<()> {
                 let full_sc = if ext { 0xE000 | (sc as u32) } else { sc as u32 };
                 vk = unsafe { MapVirtualKeyW(full_sc, MAPVK_VSC_TO_VK_EX) as u16 };
             }
-            if handle_host_alt_tab(vk, down) {
-                return Ok(());
+            let (consumed, osd_pkt) = handle_host_alt_tab(vk, down);
+            out_pkt = osd_pkt;
+            if consumed {
+                return Ok(out_pkt);
             }
             let mut flags = KEYBD_EVENT_FLAGS(0);
             if vk == 0 {
@@ -517,7 +522,7 @@ fn inject_input(m: &[u8], desk: RECT) -> Result<()> {
         }
         _ => {}
     }
-    Ok(())
+    Ok(out_pkt)
 }
 
 fn poll_cursor_shape_change() -> Option<u8> {
@@ -567,87 +572,187 @@ fn poll_cursor_shape_change() -> Option<u8> {
     }
 }
 
-/// Contournement UIPI Windows 11 (sans droits admin) :
-/// `SendInput(Alt+Tab)` est ignoré par le Shell Windows 11 sans `uiAccess`.
-/// On énumère donc les fenêtres Alt+Tab dans l'ordre Z et on bascule avec `SwitchToThisWindow`.
-fn handle_host_alt_tab(vk: u16, down: bool) -> bool {
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmGetWindowAttribute(
+        hwnd: *mut core::ffi::c_void,
+        dwAttribute: u32,
+        pvAttribute: *mut core::ffi::c_void,
+        cbAttribute: u32,
+    ) -> i32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn AttachThreadInput(idAttach: u32, idAttachTo: u32, fAttach: i32) -> i32;
+}
+
+#[derive(Default)]
+struct AltTabCycle {
+    hwnds: Vec<isize>,
+    titles: Vec<String>,
+    sel: usize,
+    cycling: bool,
+}
+
+unsafe fn force_activate_window(target: windows::Win32::Foundation::HWND) {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
+        SetForegroundWindow, ShowWindow, SwitchToThisWindow, SW_RESTORE,
+    };
+    if !IsWindow(target).as_bool() {
+        return;
+    }
+    if IsIconic(target).as_bool() {
+        let _ = ShowWindow(target, SW_RESTORE);
+    }
+    let my_tid = GetCurrentThreadId();
+    let fg = GetForegroundWindow();
+    let fg_tid = if !fg.0.is_null() {
+        GetWindowThreadProcessId(fg, None)
+    } else {
+        0
+    };
+    let target_tid = GetWindowThreadProcessId(target, None);
+    if fg_tid != 0 && fg_tid != my_tid {
+        let _ = AttachThreadInput(my_tid, fg_tid, 1);
+    }
+    if target_tid != 0 && target_tid != my_tid && target_tid != fg_tid {
+        let _ = AttachThreadInput(my_tid, target_tid, 1);
+    }
+    let _ = BringWindowToTop(target);
+    let _ = SetForegroundWindow(target);
+    SwitchToThisWindow(target, true);
+    if target_tid != 0 && target_tid != my_tid && target_tid != fg_tid {
+        let _ = AttachThreadInput(my_tid, target_tid, 0);
+    }
+    if fg_tid != 0 && fg_tid != my_tid {
+        let _ = AttachThreadInput(my_tid, fg_tid, 0);
+    }
+}
+
+/// Sélecteur `Alt+Tab` distant complet (sans droits admin) :
+/// - Exclut les fenêtres UWP fantômes (`DWMWA_CLOAKED = 14`) et inclut les fenêtres minimisées (`IsIconic`).
+/// - Envoie un HUD visuel `ALTTAB_OSD` au Viewer pendant qu'`Alt` est maintenu (permet `Tab` / `Shift+Tab` multiples).
+/// - Active la fenêtre choisie dès le relâchement d'`Alt` via `AttachThreadInput` + `SetForegroundWindow`.
+fn handle_host_alt_tab(vk: u16, down: bool) -> (bool, Option<Vec<u8>>) {
     use std::sync::atomic::{AtomicBool, Ordering as AOrd};
     use std::sync::{Mutex, OnceLock};
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowLongW, GetWindowTextLengthW, IsWindowVisible, SwitchToThisWindow,
-        GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        EnumWindows, GetShellWindow, GetWindow, GetWindowLongW, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_OWNER,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
     static ALT_HELD: AtomicBool = AtomicBool::new(false);
     static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
-    static CYCLE: OnceLock<Mutex<(Vec<isize>, usize)>> = OnceLock::new();
+    static CYCLE: OnceLock<Mutex<AltTabCycle>> = OnceLock::new();
 
     if vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0 {
         ALT_HELD.store(down, AOrd::Relaxed);
         if !down {
+            let mut close_osd = None;
             if let Some(m) = CYCLE.get() {
                 if let Ok(mut g) = m.lock() {
-                    g.0.clear();
-                    g.1 = 0;
+                    if g.cycling && !g.hwnds.is_empty() {
+                        let target = g.hwnds[g.sel.min(g.hwnds.len() - 1)];
+                        unsafe {
+                            force_activate_window(HWND(target as *mut _));
+                        }
+                        close_osd = Some(encode_alttab_osd(None));
+                    }
+                    g.hwnds.clear();
+                    g.titles.clear();
+                    g.sel = 0;
+                    g.cycling = false;
                 }
             }
+            return (false, close_osd);
         }
-        return false; // laisse Alt passer pour Alt+F4, Alt+Espace, etc.
+        return (false, None); // laisse Alt passer pour Alt+F4, Alt+Espace, etc.
     }
     if vk == VK_LSHIFT.0 || vk == VK_RSHIFT.0 || vk == VK_SHIFT.0 {
         SHIFT_HELD.store(down, AOrd::Relaxed);
-        return false;
+        return (false, None);
     }
     if vk == VK_TAB.0 && ALT_HELD.load(AOrd::Relaxed) {
+        let mut osd_pkt = None;
         if down {
-            let m = CYCLE.get_or_init(|| Mutex::new((Vec::new(), 0)));
+            let m = CYCLE.get_or_init(|| Mutex::new(AltTabCycle::default()));
             if let Ok(mut g) = m.lock() {
-                if g.0.is_empty() {
+                if !g.cycling || g.hwnds.is_empty() {
                     unsafe extern "system" fn enum_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
-                        use windows::Win32::Foundation::RECT;
-                        use windows::Win32::UI::WindowsAndMessaging::{
-                            GetShellWindow, GetWindow, GetWindowRect, GW_OWNER,
-                        };
-                        if hwnd == GetShellWindow() {
+                        if hwnd == GetShellWindow() || !IsWindowVisible(hwnd).as_bool() {
                             return BOOL(1);
                         }
-                        if IsWindowVisible(hwnd).as_bool() && GetWindowTextLengthW(hwnd) > 0 {
-                            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                            let has_owner = GetWindow(hwnd, GW_OWNER).map(|h| !h.0.is_null()).unwrap_or(false);
-                            if (ex & WS_EX_TOOLWINDOW.0) == 0 && (ex & WS_EX_NOACTIVATE.0) == 0 && !has_owner {
+                        let tlen = GetWindowTextLengthW(hwnd);
+                        if tlen <= 0 {
+                            return BOOL(1);
+                        }
+                        let mut cloaked: u32 = 0;
+                        let _ = DwmGetWindowAttribute(
+                            hwnd.0,
+                            14, // DWMWA_CLOAKED
+                            &mut cloaked as *mut u32 as *mut _,
+                            4,
+                        );
+                        if cloaked != 0 {
+                            return BOOL(1);
+                        }
+                        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                        let has_owner = GetWindow(hwnd, GW_OWNER).map(|h| !h.0.is_null()).unwrap_or(false);
+                        if (ex & WS_EX_TOOLWINDOW.0) == 0 && (ex & WS_EX_NOACTIVATE.0) == 0 && !has_owner {
+                            let iconic = IsIconic(hwnd).as_bool();
+                            let mut size_ok = iconic;
+                            if !iconic {
                                 let mut r = RECT::default();
-                                if GetWindowRect(hwnd, &mut r).is_ok() && (r.right - r.left) > 50 && (r.bottom - r.top) > 50 {
-                                    let list = &mut *(lp.0 as *mut Vec<isize>);
-                                    list.push(hwnd.0 as isize);
+                                if GetWindowRect(hwnd, &mut r).is_ok() {
+                                    size_ok = (r.right - r.left) > 40 && (r.bottom - r.top) > 40;
+                                }
+                            }
+                            if size_ok {
+                                let mut buf = vec![0u16; (tlen as usize) + 2];
+                                let n = GetWindowTextW(hwnd, &mut buf);
+                                let title = String::from_utf16_lossy(&buf[..n.max(0) as usize])
+                                    .trim()
+                                    .to_string();
+                                if !title.is_empty() && title != "Program Manager" {
+                                    let out = &mut *(lp.0 as *mut Vec<(isize, String)>);
+                                    out.push((hwnd.0 as isize, title));
                                 }
                             }
                         }
                         BOOL(1)
                     }
-                    let mut list: Vec<isize> = Vec::new();
+                    let mut pairs: Vec<(isize, String)> = Vec::new();
                     unsafe {
-                        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut list as *mut Vec<isize> as isize));
+                        let _ = EnumWindows(
+                            Some(enum_cb),
+                            LPARAM(&mut pairs as *mut Vec<(isize, String)> as isize),
+                        );
                     }
-                    g.0 = list;
-                    g.1 = 0;
+                    g.hwnds = pairs.iter().map(|(h, _)| *h).collect();
+                    g.titles = pairs.into_iter().map(|(_, t)| t).collect();
+                    g.sel = 0;
+                    g.cycling = true;
                 }
-                if g.0.len() > 1 {
-                    if SHIFT_HELD.load(AOrd::Relaxed) {
-                        g.1 = if g.1 == 0 { g.0.len() - 1 } else { g.1 - 1 };
-                    } else {
-                        g.1 = (g.1 + 1) % g.0.len();
+                if !g.hwnds.is_empty() {
+                    if g.hwnds.len() > 1 {
+                        if SHIFT_HELD.load(AOrd::Relaxed) {
+                            g.sel = if g.sel == 0 { g.hwnds.len() - 1 } else { g.sel - 1 };
+                        } else {
+                            g.sel = (g.sel + 1) % g.hwnds.len();
+                        }
                     }
-                    let target = g.0[g.1];
-                    unsafe {
-                        SwitchToThisWindow(HWND(target as *mut _), true);
-                    }
+                    osd_pkt = Some(encode_alttab_osd(Some((g.sel, &g.titles))));
                 }
             }
         }
-        return true;
+        return (true, osd_pkt);
     }
-    false
+    (false, None)
 }
 
 fn release_modifiers() {

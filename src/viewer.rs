@@ -48,6 +48,7 @@ pub struct ActiveSession {
     pub remote_hostname: Arc<Mutex<String>>,
     pub clipboard_enabled: Arc<AtomicBool>,
     pub remote_cursor_shape: Arc<AtomicU8>,
+    pub alttab_osd: Arc<Mutex<Option<(usize, Vec<String>)>>>,
     pub fps: Arc<AtomicU32>,
     stop_clip: Arc<AtomicBool>,
 }
@@ -70,6 +71,7 @@ static WIN_DOWN: AtomicBool = AtomicBool::new(false);
 static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HOOK_HITS: AtomicU32 = AtomicU32::new(0);
 static HOOK_SWALLOWED: AtomicU32 = AtomicU32::new(0);
+static WND_HITS: AtomicU32 = AtomicU32::new(0);
 static HOOK_DIAG: AtomicU32 = AtomicU32::new(0);
 static LAST_FG_PID: AtomicU32 = AtomicU32::new(0);
 static DEV_MODE: AtomicBool = AtomicBool::new(false);
@@ -161,11 +163,15 @@ static FULLSCREEN_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FORCE_MINE: AtomicBool = AtomicBool::new(false);
 static ALT_CHORD: AtomicBool = AtomicBool::new(false);
 
-/// Appelé à chaque frame : met à jour l'état focus utilisé par le hook clavier.
+/// Appelé à chaque frame : met à jour l'état focus utilisé par le hook clavier
+/// et replace notre hook `WH_KEYBOARD_LL` tout en haut de la chaîne Windows à chaque prise de focus.
 pub fn set_window_focused(focused: bool, fullscreen: bool) {
-    WINDOW_FOCUSED.store(focused, Ordering::Relaxed);
+    let prev = WINDOW_FOCUSED.swap(focused, Ordering::Relaxed);
     FULLSCREEN_ACTIVE.store(fullscreen, Ordering::Relaxed);
     let _ = GRAB_STATE.swap(false, Ordering::Relaxed);
+    if focused && !prev && SESSION_ACTIVE.load(Ordering::Relaxed) {
+        post_hook_cmd(WM_RDX_REHOOK);
+    }
 }
 
 /// Force le focus Win32 sur la fenêtre RDX (utile après passage en plein écran).
@@ -198,7 +204,7 @@ pub fn cursor_screen_pos_px() -> Option<(i32, i32)> {
     }
 }
 
-pub fn hook_stats() -> (bool, u32, u32, u32, bool, u32, u32) {
+pub fn hook_stats() -> (bool, u32, u32, u32, bool, u32, u32, u32) {
     (
         HOOK_ACTIVE.load(Ordering::Relaxed),
         HOOK_HITS.load(Ordering::Relaxed),
@@ -207,6 +213,7 @@ pub fn hook_stats() -> (bool, u32, u32, u32, bool, u32, u32) {
         WINDOW_FOCUSED.load(Ordering::Relaxed),
         LAST_FG_PID.load(Ordering::Relaxed),
         MY_PID.load(Ordering::Relaxed),
+        WND_HITS.load(Ordering::Relaxed),
     )
 }
 
@@ -292,6 +299,7 @@ pub fn start_keyboard_subsystem() {
                     }
                     if let Some(ref mut f) = file {
                         let _ = writeln!(f, "{line}");
+                        let _ = f.flush();
                     }
                 }
             })
@@ -340,9 +348,11 @@ pub fn start_keyboard_subsystem() {
                         Ok(h) => {
                             *cur = Some(h);
                             HOOK_ACTIVE.store(true, Ordering::Relaxed);
+                            push_dev_event("HOOK_INSTALL ok=1".into());
                         }
-                        Err(_) => {
+                        Err(e) => {
                             HOOK_ACTIVE.store(false, Ordering::Relaxed);
+                            push_dev_event(format!("HOOK_INSTALL ok=0 err={e:?}"));
                         }
                     }
                 };
@@ -424,6 +434,7 @@ pub fn attach_window_hwnd(hwnd_val: isize) {
             if old_proc != 0 {
                 ORIG_WNDPROC.store(old_proc, Ordering::Relaxed);
                 SUBCLASSED_HWND.store(hwnd_val, Ordering::Relaxed);
+                push_dev_event(format!("HWND_ATTACH hwnd=0x{hwnd_val:X}"));
             }
         }
     }
@@ -448,10 +459,12 @@ pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender
     CAPTURE_SYS_KEYS.store(capture_sys_keys, Ordering::Relaxed);
     let was_active = SESSION_ACTIVE.swap(session_active, Ordering::Relaxed);
     if session_active {
+        push_dev_event(format!("SESSION_START cap_sys={}", capture_sys_keys as u8));
         if !was_active || !HOOK_ACTIVE.load(Ordering::Relaxed) {
             post_hook_cmd(WM_RDX_REHOOK);
         }
     } else {
+        push_dev_event("SESSION_END".into());
         post_hook_cmd(WM_RDX_UNHOOK);
         GRAB_STATE.store(false, Ordering::Relaxed);
         WINDOW_FOCUSED.store(false, Ordering::Relaxed);
@@ -543,28 +556,26 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
     }
 
     let sub_hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
-    let mut is_my_window = WINDOW_FOCUSED.load(Ordering::Relaxed) || FORCE_MINE.load(Ordering::Relaxed);
-    if !is_my_window {
-        let fg = GetForegroundWindow();
-        if !fg.0.is_null() {
-            let mut fg_pid = 0u32;
-            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-            LAST_FG_PID.store(fg_pid, Ordering::Relaxed);
-            is_my_window = (sub_hwnd != 0 && fg.0 as isize == sub_hwnd)
-                || (fg_pid != 0 && fg_pid == MY_PID.load(Ordering::Relaxed));
-        }
+    let fg = GetForegroundWindow();
+    let mut fg_pid = 0u32;
+    if !fg.0.is_null() {
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        LAST_FG_PID.store(fg_pid, Ordering::Relaxed);
     }
+    let my_pid = MY_PID.load(Ordering::Relaxed);
+    let is_my_window = WINDOW_FOCUSED.load(Ordering::Relaxed)
+        || FORCE_MINE.load(Ordering::Relaxed)
+        || (sub_hwnd != 0 && fg.0 as isize == sub_hwnd)
+        || (fg_pid != 0 && fg_pid == my_pid);
     if !is_my_window {
         HOOK_DIAG.store(4, Ordering::Relaxed);
         if DEV_MODE.load(Ordering::Relaxed) {
             let vk = (k.vkCode & 0xFFFF) as u16;
             let up = (k.flags.0 & LLKHF_UP.0) != 0;
             push_dev_event(format!(
-                "PASS(d=4) vk=0x{vk:02X} {} f={} fg={} me={}",
+                "PASS(d=4) vk=0x{vk:02X} {} f={} fg={fg_pid} me={my_pid}",
                 if up { "UP" } else { "DN" },
                 WINDOW_FOCUSED.load(Ordering::Relaxed) as u8,
-                LAST_FG_PID.load(Ordering::Relaxed),
-                MY_PID.load(Ordering::Relaxed)
             ));
         }
         return CallNextHookEx(None, code, wp, lp);
@@ -585,7 +596,7 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
         HOOK_DIAG.store(9, Ordering::Relaxed);
         if DEV_MODE.load(Ordering::Relaxed) {
             push_dev_event(format!(
-                "SWALLOW(d=9) vk=0x{vk:02X} {} alt={} f={}",
+                "SWALLOW(d=9) vk=0x{vk:02X} {} alt={} f={} fg={fg_pid}",
                 if up { "UP" } else { "DN" },
                 ALT_DOWN.load(Ordering::Relaxed) as u8,
                 WINDOW_FOCUSED.load(Ordering::Relaxed) as u8,
@@ -595,19 +606,49 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
         return LRESULT(1);
     }
     HOOK_DIAG.store(5, Ordering::Relaxed);
+    if DEV_MODE.load(Ordering::Relaxed) {
+        push_dev_event(format!(
+            "PASS(d=5) vk=0x{vk:02X} {} sys={}",
+            if up { "UP" } else { "DN" },
+            CAPTURE_SYS_KEYS.load(Ordering::Relaxed) as u8
+        ));
+    }
     CallNextHookEx(None, code, wp, lp)
 }
 
 /// Couche 2 (Secours si `WH_KEYBOARD_LL` est bloqué par un antivirus/anti-cheat) :
-/// Si `WH_KEYBOARD_LL` a avalé la touche, ce handler n'est pas appelé.
-/// Si `CAPTURE_SYS_KEYS == false`, `dispatch_key_event` renvoie `false` pour les touches système
-/// afin qu'elles restent purement locales et ne partent jamais en double !
+/// Suit aussi instantanément `WM_SETFOCUS` / `WM_KILLFOCUS` / `WM_ACTIVATE` pour replacer le hook en tête de chaîne.
 unsafe extern "system" fn subclass_wnd_proc(
     hwnd: *mut core::ffi::c_void,
     msg: u32,
     wp: usize,
     lp: isize,
 ) -> isize {
+    match msg {
+        WM_SETFOCUS => {
+            let prev = WINDOW_FOCUSED.swap(true, Ordering::Relaxed);
+            push_dev_event(format!("WM_SETFOCUS prev={}", prev as u8));
+            if !prev && SESSION_ACTIVE.load(Ordering::Relaxed) {
+                post_hook_cmd(WM_RDX_REHOOK);
+            }
+        }
+        WM_KILLFOCUS => {
+            WINDOW_FOCUSED.store(false, Ordering::Relaxed);
+            push_dev_event("WM_KILLFOCUS".into());
+            release_local_modifiers();
+        }
+        WM_ACTIVATE => {
+            let active = (wp & 0xFFFF) != 0;
+            let prev = WINDOW_FOCUSED.swap(active, Ordering::Relaxed);
+            push_dev_event(format!("WM_ACTIVATE active={} prev={}", active as u8, prev as u8));
+            if active && !prev && SESSION_ACTIVE.load(Ordering::Relaxed) {
+                post_hook_cmd(WM_RDX_REHOOK);
+            } else if !active {
+                release_local_modifiers();
+            }
+        }
+        _ => {}
+    }
     if SESSION_ACTIVE.load(Ordering::Relaxed) {
         match msg {
             WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
@@ -615,6 +656,14 @@ unsafe extern "system" fn subclass_wnd_proc(
                 let vk = (wp & 0xFFFF) as u16;
                 let sc = ((lp >> 16) & 0xFF) as u16;
                 let ext = ((lp >> 24) & 1) != 0;
+                WND_HITS.fetch_add(1, Ordering::Relaxed);
+                if DEV_MODE.load(Ordering::Relaxed) {
+                    push_dev_event(format!(
+                        "WNDPROC vk=0x{vk:02X} {} f={}",
+                        if down { "DN" } else { "UP" },
+                        WINDOW_FOCUSED.load(Ordering::Relaxed) as u8
+                    ));
+                }
                 if dispatch_key_event(vk, sc, ext, down) {
                     return 0;
                 }
@@ -671,6 +720,7 @@ pub fn connect_session(
     let clipboard_enabled = Arc::new(AtomicBool::new(initial_clipboard_sync));
     let stop_clip = Arc::new(AtomicBool::new(false));
     let remote_cursor_shape = Arc::new(AtomicU8::new(0));
+    let alttab_osd: Arc<Mutex<Option<(usize, Vec<String>)>>> = Arc::new(Mutex::new(None));
     let fps = Arc::new(AtomicU32::new(0));
     let clip_sync = Arc::new(Mutex::new(ClipboardSync::default()));
 
@@ -700,6 +750,7 @@ pub fn connect_session(
         let clip_r = clip_sync;
         let clip_on = clipboard_enabled.clone();
         let cur_shape_c = remote_cursor_shape.clone();
+        let alttab_c = alttab_osd.clone();
         let ctx_c = egui_ctx.clone();
         std::thread::spawn(move || {
             while let Ok(msg) = rx_ctrl.recv() {
@@ -721,6 +772,16 @@ pub fn connect_session(
                     Some(CURSOR_SHAPE) if msg.len() >= 2 => {
                         cur_shape_c.store(msg[1], Ordering::Relaxed);
                         ctx_c.request_repaint();
+                    }
+                    Some(ALTTAB_OSD) => {
+                        if let Ok(state) = decode_alttab_osd(&msg) {
+                            push_dev_event(match &state {
+                                Some((sel, t)) => format!("ALTTAB_OSD sel={sel} count={}", t.len()),
+                                None => "ALTTAB_OSD close".into(),
+                            });
+                            *alttab_c.lock().unwrap() = state;
+                            ctx_c.request_repaint();
+                        }
                     }
                     _ => {}
                 }
@@ -779,6 +840,7 @@ pub fn connect_session(
         remote_hostname,
         clipboard_enabled,
         remote_cursor_shape,
+        alttab_osd,
         fps,
         stop_clip,
     })

@@ -16,6 +16,7 @@ pub const MOUSE_BTN: u8 = 11;     // [MOUSE_BTN, btn u8, down u8]
 pub const WHEEL: u8 = 12;         // [WHEEL, dx i16, dy i16]
 pub const KEY: u8 = 13;           // [KEY, vk u16, scancode u16, extended u8, down u8]
 pub const CURSOR_SHAPE: u8 = 14;  // host -> viewer : [CURSOR_SHAPE, shape_u8]
+pub const ALTTAB_OSD: u8 = 15;    // host -> viewer : [ALTTAB_OSD, active_u8, sel_u8, count_u8, [len_u8, utf8...]...]
 
 // Canal 1 (flux vidéo multi-format)
 pub const FRAME: u8 = 20;         // [FRAME, mon_sel u8, cur_x u16, cur_y u16, w u32, h u32, n_rects u32, rects...]
@@ -259,5 +260,50 @@ impl<'a> Rd<'a> {
     }
     pub fn i32(&mut self) -> Result<i32> {
         Ok(i32::from_le_bytes(self.bytes(4)?.try_into()?))
+    }
+}
+
+pub fn encode_alttab_osd(state: Option<(usize, &[String])>) -> Vec<u8> {
+    match state {
+        None => vec![ALTTAB_OSD, 0],
+        Some((sel, titles)) => {
+            let n = titles.len().min(16);
+            let mut b = Vec::with_capacity(4 + n * 32);
+            b.push(ALTTAB_OSD);
+            b.push(1);
+            b.push(sel.min(n.saturating_sub(1)) as u8);
+            b.push(n as u8);
+            for t in titles.iter().take(n) {
+                let mut cut = t.len().min(72);
+                while cut > 0 && !t.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                b.push(cut as u8);
+                b.extend_from_slice(&t.as_bytes()[..cut]);
+            }
+            b
+        }
+    }
+}
+
+pub fn decode_alttab_osd(msg: &[u8]) -> Result<Option<(usize, Vec<String>)>> {
+    let mut r = Rd::new(msg);
+    if r.u8()? != ALTTAB_OSD {
+        bail!("tag ALTTAB_OSD attendu");
+    }
+    if r.u8()? == 0 {
+        return Ok(None);
+    }
+    let sel = r.u8()? as usize;
+    let count = r.u8()? as usize;
+    let mut titles = Vec::with_capacity(count.min(24));
+    for _ in 0..count {
+        let len = r.u8()? as usize;
+        titles.push(String::from_utf8_lossy(r.bytes(len)?).into_owned());
+    }
+    if titles.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some((sel.min(titles.len() - 1), titles)))
     }
 }

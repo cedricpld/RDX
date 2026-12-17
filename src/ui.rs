@@ -881,11 +881,11 @@ impl RdxApp {
                     } else {
                         tr(en, "P2P Direct", "Direct P2P")
                     };
-                    let (hook_ok, hook_hits, hook_swallowed, hook_diag, wf, fg_p, my_p) = viewer::hook_stats();
+                    let (hook_ok, hook_hits, hook_swallowed, hook_diag, wf, fg_p, my_p, wnd_h) = viewer::hook_stats();
                     let hook_str = if hook_ok {
-                        format!("{} ({hook_swallowed}/{hook_hits} · d={hook_diag} f={} p={fg_p}/{my_p})", tr(en, "Actif", "Active"), wf as u8)
+                        format!("{} ({hook_swallowed}/{hook_hits} · wnd={wnd_h} d={hook_diag} f={} p={fg_p}/{my_p})", tr(en, "Actif", "Active"), wf as u8)
                     } else {
-                        format!("{} (d={hook_diag})", tr(en, "Secours WndProc", "Fallback WndProc"))
+                        format!("{} (wnd={wnd_h} d={hook_diag})", tr(en, "Secours WndProc", "Fallback WndProc"))
                     };
                     let sig_tip = if en {
                         format!("Noise_KK encryption + 2FA verified\n{mode_str} · {rtt} ms · {fps} FPS · {mbps:.1} Mbps\nKeyboard hook: {hook_str}")
@@ -1185,6 +1185,68 @@ impl RdxApp {
             }
         }
 
+        // Sélecteur visuel Alt+Tab distant façon Windows 11 (maintenir Alt + appuyer plusieurs fois sur Tab)
+        let osd_snap = self
+            .session
+            .as_ref()
+            .and_then(|s| s.alttab_osd.lock().ok().and_then(|g| g.clone()));
+        if let Some((sel_idx, titles)) = osd_snap {
+            egui::Area::new(Id::new("remdx_alttab_osd"))
+                .order(egui::Order::Foreground)
+                .interactable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    egui::Frame::none()
+                        .fill(Color32::from_rgba_unmultiplied(28, 28, 28, 244))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(72, 72, 72)))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(Margin::symmetric(18.0, 14.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(340.0);
+                            ui.set_max_width(520.0);
+                            ui.label(
+                                RichText::new(tr(
+                                    self.lang_en,
+                                    "Basculer de fenêtre (PC distant)",
+                                    "Switch window (Remote PC)",
+                                ))
+                                .size(11.5)
+                                .color(W_SUBTEXT),
+                            );
+                            ui.add_space(6.0);
+                            for (i, t) in titles.iter().enumerate() {
+                                let is_sel = i == sel_idx;
+                                let bg = if is_sel {
+                                    Color32::from_rgba_unmultiplied(76, 194, 255, 36)
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let border = if is_sel {
+                                    Stroke::new(1.0_f32, W_ACCENT)
+                                } else {
+                                    Stroke::NONE
+                                };
+                                egui::Frame::none()
+                                    .fill(bg)
+                                    .stroke(border)
+                                    .rounding(Rounding::same(6.0))
+                                    .inner_margin(Margin::symmetric(10.0, 7.0))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        let fg = if is_sel { W_TEXT } else { W_SUBTEXT };
+                                        let label = if is_sel {
+                                            RichText::new(t).size(13.0).strong().color(fg)
+                                        } else {
+                                            RichText::new(t).size(12.5).color(fg)
+                                        };
+                                        ui.add(egui::Label::new(label).truncate());
+                                    });
+                                ui.add_space(2.0);
+                            }
+                        });
+                });
+        }
+
         // HUD développeur permanent en bas à gauche (non-cliquable, ne gêne jamais le clavier/souris)
         if self.dev_hud {
             let (rtt, fps, mbps, is_relay) = if let Some(ref sess) = self.session {
@@ -1198,7 +1260,7 @@ impl RdxApp {
             } else {
                 (0, 0, 0.0, false)
             };
-            let (hook_ok, hook_hits, hook_swallowed, hook_diag, wf, fg_p, my_p) = viewer::hook_stats();
+            let (hook_ok, hook_hits, hook_swallowed, hook_diag, wf, fg_p, my_p, wnd_h) = viewer::hook_stats();
             let evs = viewer::recent_debug_events();
             egui::Area::new(Id::new("remdx_dev_hud"))
                 .order(egui::Order::Foreground)
@@ -1219,7 +1281,7 @@ impl RdxApp {
                             );
                             ui.label(
                                 RichText::new(format!(
-                                    "Hook={} · sw={hook_swallowed}/{hook_hits} · d={hook_diag} · f={} · p={fg_p}/{my_p}",
+                                    "Hook={} · sw={hook_swallowed}/{hook_hits} · wnd={wnd_h} · d={hook_diag} · f={} · p={fg_p}/{my_p}",
                                     hook_ok as u8, wf as u8
                                 ))
                                 .font(FontId::monospace(11.0))
