@@ -458,6 +458,7 @@ pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender
     *slot.lock().unwrap() = sender;
     CAPTURE_SYS_KEYS.store(capture_sys_keys, Ordering::Relaxed);
     let was_active = SESSION_ACTIVE.swap(session_active, Ordering::Relaxed);
+    set_raw_nohotkeys(session_active && capture_sys_keys);
     if session_active {
         push_dev_event(format!("SESSION_START cap_sys={}", capture_sys_keys as u8));
         if !was_active || !HOOK_ACTIVE.load(Ordering::Relaxed) {

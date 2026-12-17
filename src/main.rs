@@ -11,7 +11,6 @@ mod icon;
 mod net;
 mod proto;
 mod service;
-mod stream_win;
 mod tray;
 mod ui;
 mod update;

@@ -458,25 +458,21 @@ impl RdxApp {
     }
 
     fn enter_session(&mut self, ctx: &egui::Context, sess: ActiveSession) {
+        viewer::sync_foreground_hwnd();
+        viewer::set_session_keyboard(true, self.capture_sys_keys, Some(sess.sender.clone()));
         self.totp_input.clear();
         self.remote_tex = None;
         self.uploaded_gen = 0;
         self.show_flyout_settings = false;
+        self.bar_reveal_until = Instant::now() + Duration::from_millis(2600);
+        self.session = Some(sess);
 
-        let sess_arc = Arc::new(sess);
-        let start_fs = self.start_fullscreen;
-        let cap_sys = self.capture_sys_keys;
-        let ctx_w = ctx.clone();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        std::thread::Builder::new()
-            .name("remdx-stream-win".into())
-            .spawn(move || {
-                crate::stream_win::run_stream_window(sess_arc, start_fs, cap_sys);
-                ctx_w.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx_w.send_viewport_cmd(egui::ViewportCommand::Focus);
-                ctx_w.request_repaint();
-            })
-            .ok();
+        if self.start_fullscreen {
+            self.set_fullscreen_mode(ctx, true);
+        } else {
+            self.suppress_max_to_fs_until = Instant::now() + Duration::from_millis(450);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1280.0, 760.0)));
+        }
     }
 
     fn leave_session(&mut self, ctx: &egui::Context) {
