@@ -167,12 +167,9 @@ static ALT_CHORD: AtomicBool = AtomicBool::new(false);
 /// Appelé à chaque frame : met à jour l'état focus utilisé par le hook clavier
 /// et replace notre hook `WH_KEYBOARD_LL` tout en haut de la chaîne Windows à chaque prise de focus.
 pub fn set_window_focused(focused: bool, fullscreen: bool) {
-    let prev = WINDOW_FOCUSED.swap(focused, Ordering::Relaxed);
+    let _prev = WINDOW_FOCUSED.swap(focused, Ordering::Relaxed);
     FULLSCREEN_ACTIVE.store(fullscreen, Ordering::Relaxed);
     let _ = GRAB_STATE.swap(false, Ordering::Relaxed);
-    if focused && !prev && SESSION_ACTIVE.load(Ordering::Relaxed) {
-        post_hook_cmd(WM_RDX_REHOOK);
-    }
 }
 
 /// Force le focus Win32 sur la fenêtre RDX (utile après passage en plein écran).
@@ -404,6 +401,7 @@ unsafe fn uninstall_main_hook() {
     HOOK_ACTIVE.store(false, Ordering::Relaxed);
 }
 
+#[allow(dead_code)]
 fn post_hook_cmd(msg: u32) {
     let hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
     if hwnd != 0 {
@@ -457,19 +455,239 @@ pub fn sync_foreground_hwnd() {
     }
 }
 
+static HELPER_PARENT_PID: AtomicU32 = AtomicU32::new(0);
+static HELPER_TX: OnceLock<mpsc::SyncSender<[u8; 6]>> = OnceLock::new();
+static HELPER_CHILD: OnceLock<Mutex<Option<(std::process::Child, std::process::ChildStdin)>>> =
+    OnceLock::new();
+
+/// Processus enfant dédié `remdx.exe --kb-hook <parent_pid> <cap_sys>` :
+/// isole `WH_KEYBOARD_LL` hors du processus `eframe`/`winit`/OpenGL afin que Windows appelle
+/// toujours le hook lorsque la fenêtre RemDX est au premier plan (`fg_pid == parent_pid != hook_pid`).
+pub fn run_kb_hook_helper(parent_pid: u32, cap_sys: bool) {
+    use std::io::{Read, Write};
+    HELPER_PARENT_PID.store(parent_pid, Ordering::Relaxed);
+    CAPTURE_SYS_KEYS.store(cap_sys, Ordering::Relaxed);
+
+    let (tx, rx) = mpsc::sync_channel::<[u8; 6]>(512);
+    let _ = HELPER_TX.set(tx);
+
+    // Thread writer stdout (0 I/O dans helper_kb_hook_proc)
+    std::thread::spawn(move || {
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        while let Ok(pkt) = rx.recv() {
+            if out.write_all(&pkt).is_err() || out.flush().is_err() {
+                break;
+            }
+        }
+    });
+
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+        let hook_tid = GetCurrentThreadId();
+
+        // Thread contrôle stdin : met à jour cap_sys ou quitte proprement dès la fin du parent (EOF)
+        std::thread::spawn(move || {
+            let mut stdin = std::io::stdin();
+            let mut buf = [0u8; 1];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(1) => match buf[0] {
+                        b'1' => CAPTURE_SYS_KEYS.store(true, Ordering::Relaxed),
+                        b'0' => CAPTURE_SYS_KEYS.store(false, Ordering::Relaxed),
+                        _ => {}
+                    },
+                    _ => {
+                        let _ = PostThreadMessageW(hook_tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                        break;
+                    }
+                }
+            }
+        });
+
+        let hmod = GetModuleHandleW(None).unwrap_or_default();
+        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(helper_kb_hook_proc), hmod, 0)
+            .or_else(|_| SetWindowsHookExW(WH_KEYBOARD_LL, Some(helper_kb_hook_proc), None, 0));
+        if let Ok(h) = hook {
+            while GetMessageW(&mut msg, None, 0, 0).into() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let _ = UnhookWindowsHookEx(h);
+        }
+    }
+}
+
+unsafe extern "system" fn helper_kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code != HC_ACTION as i32 {
+        return CallNextHookEx(None, code, wp, lp);
+    }
+    let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+    if k.dwExtraInfo == RDX_INJECTED_TAG {
+        return CallNextHookEx(None, code, wp, lp);
+    }
+    let fg = GetForegroundWindow();
+    let mut fg_pid = 0u32;
+    if !fg.0.is_null() {
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+    }
+    let parent_pid = HELPER_PARENT_PID.load(Ordering::Relaxed);
+    if fg_pid == 0 || fg_pid != parent_pid {
+        return CallNextHookEx(None, code, wp, lp);
+    }
+
+    let up = (k.flags.0 & LLKHF_UP.0) != 0
+        || wp.0 as u32 == WM_KEYUP
+        || wp.0 as u32 == WM_SYSKEYUP;
+    let ext = (k.flags.0 & LLKHF_EXTENDED.0) != 0;
+    if (k.flags.0 & LLKHF_ALTDOWN.0) != 0 {
+        ALT_DOWN.store(true, Ordering::Relaxed);
+    }
+    let vk = (k.vkCode & 0xFFFF) as u16;
+    let sc = (k.scanCode & 0xFF) as u16;
+    let down = !up;
+
+    if [VK_CONTROL.0, VK_LCONTROL.0, VK_RCONTROL.0].contains(&vk) {
+        CTRL_DOWN.store(down, Ordering::Relaxed);
+    }
+    if [VK_MENU.0, VK_LMENU.0, VK_RMENU.0].contains(&vk) {
+        ALT_DOWN.store(down, Ordering::Relaxed);
+    }
+    if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
+        WIN_DOWN.store(down, Ordering::Relaxed);
+    }
+
+    let is_fs_combo = (vk == VK_CANCEL.0 || vk == VK_PAUSE.0 || vk == VK_HOME.0 || vk == VK_F11.0)
+        && CTRL_DOWN.load(Ordering::Relaxed)
+        && ALT_DOWN.load(Ordering::Relaxed);
+    if is_fs_combo {
+        if down {
+            if let Some(tx) = HELPER_TX.get() {
+                let _ = tx.try_send([0xFF, 0xFF, 0, 0, 0, 1]);
+            }
+        }
+        return LRESULT(1);
+    }
+
+    if !CAPTURE_SYS_KEYS.load(Ordering::Relaxed) && is_system_shortcut(vk) {
+        return CallNextHookEx(None, code, wp, lp);
+    }
+
+    if let Some(tx) = HELPER_TX.get() {
+        let vk_b = vk.to_le_bytes();
+        let sc_b = sc.to_le_bytes();
+        let _ = tx.try_send([vk_b[0], vk_b[1], sc_b[0], sc_b[1], ext as u8, down as u8]);
+        return LRESULT(1);
+    }
+    CallNextHookEx(None, code, wp, lp)
+}
+
+fn start_helper_process(cap_sys: bool) {
+    use std::io::{Read, Write};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let slot = HELPER_CHILD.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().unwrap();
+    if let Some((_, ref mut stdin)) = *guard {
+        let b = if cap_sys { b'1' } else { b'0' };
+        if stdin.write_all(&[b]).is_ok() && stdin.flush().is_ok() {
+            return;
+        }
+    }
+    *guard = None;
+
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let pid = MY_PID.load(Ordering::Relaxed);
+    let mut child = match Command::new(exe)
+        .args(["--kb-hook", &pid.to_string(), if cap_sys { "1" } else { "0" }])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            HOOK_ACTIVE.store(false, Ordering::Relaxed);
+            push_dev_event(format!("HELPER_SPAWN err={e}"));
+            return;
+        }
+    };
+    let helper_pid = child.id();
+    let stdin = match child.stdin.take() {
+        Some(s) => s,
+        None => return,
+    };
+    let mut stdout = match child.stdout.take() {
+        Some(s) => s,
+        None => return,
+    };
+    *guard = Some((child, stdin));
+    HOOK_ACTIVE.store(true, Ordering::Relaxed);
+    push_dev_event(format!("HELPER_SPAWN ok=1 pid={helper_pid}"));
+
+    std::thread::Builder::new()
+        .name("rdx-kb-helper-rx".into())
+        .spawn(move || {
+            let mut pkt = [0u8; 6];
+            while stdout.read_exact(&mut pkt).is_ok() {
+                let vk = u16::from_le_bytes([pkt[0], pkt[1]]);
+                let sc = u16::from_le_bytes([pkt[2], pkt[3]]);
+                let ext = pkt[4] != 0;
+                let down = pkt[5] != 0;
+                HOOK_HITS.fetch_add(1, Ordering::Relaxed);
+                HOOK_SWALLOWED.fetch_add(1, Ordering::Relaxed);
+                HOOK_DIAG.store(9, Ordering::Relaxed);
+                if vk == 0xFFFF {
+                    TOGGLE_FS_REQ.store(true, Ordering::Relaxed);
+                    continue;
+                }
+                if DEV_MODE.load(Ordering::Relaxed) {
+                    push_dev_event(format!(
+                        "HELPER_SWALLOW vk=0x{vk:02X} {}",
+                        if down { "DN" } else { "UP" }
+                    ));
+                }
+                if let Some(q) = KEY_QUEUE.get() {
+                    let _ = q.try_send(KeyEvent { vk, sc, ext, down });
+                }
+            }
+            HOOK_ACTIVE.store(false, Ordering::Relaxed);
+        })
+        .ok();
+}
+
+fn stop_helper_process() {
+    if let Some(slot) = HELPER_CHILD.get() {
+        if let Ok(mut guard) = slot.lock() {
+            if let Some((mut child, stdin)) = guard.take() {
+                drop(stdin);
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    HOOK_ACTIVE.store(false, Ordering::Relaxed);
+}
+
 pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender: Option<P2pSender>) {
     let slot = KEY_SENDER.get_or_init(|| Mutex::new(None));
     *slot.lock().unwrap() = sender;
     CAPTURE_SYS_KEYS.store(capture_sys_keys, Ordering::Relaxed);
-    let was_active = SESSION_ACTIVE.swap(session_active, Ordering::Relaxed);
+    let _was_active = SESSION_ACTIVE.swap(session_active, Ordering::Relaxed);
     if session_active {
         push_dev_event(format!("SESSION_START cap_sys={}", capture_sys_keys as u8));
-        if !was_active || !HOOK_ACTIVE.load(Ordering::Relaxed) {
-            post_hook_cmd(WM_RDX_REHOOK);
-        }
+        start_helper_process(capture_sys_keys);
     } else {
         push_dev_event("SESSION_END".into());
-        post_hook_cmd(WM_RDX_UNHOOK);
+        stop_helper_process();
         GRAB_STATE.store(false, Ordering::Relaxed);
         WINDOW_FOCUSED.store(false, Ordering::Relaxed);
         FULLSCREEN_ACTIVE.store(false, Ordering::Relaxed);
@@ -642,9 +860,6 @@ unsafe extern "system" fn subclass_wnd_proc(
         WM_SETFOCUS => {
             let prev = WINDOW_FOCUSED.swap(true, Ordering::Relaxed);
             push_dev_event(format!("WM_SETFOCUS prev={}", prev as u8));
-            if !prev && SESSION_ACTIVE.load(Ordering::Relaxed) {
-                post_hook_cmd(WM_RDX_REHOOK);
-            }
         }
         WM_KILLFOCUS => {
             WINDOW_FOCUSED.store(false, Ordering::Relaxed);
@@ -655,9 +870,7 @@ unsafe extern "system" fn subclass_wnd_proc(
             let active = (wp & 0xFFFF) != 0;
             let prev = WINDOW_FOCUSED.swap(active, Ordering::Relaxed);
             push_dev_event(format!("WM_ACTIVATE active={} prev={}", active as u8, prev as u8));
-            if active && !prev && SESSION_ACTIVE.load(Ordering::Relaxed) {
-                post_hook_cmd(WM_RDX_REHOOK);
-            } else if !active {
+            if !active {
                 release_local_modifiers();
             }
         }

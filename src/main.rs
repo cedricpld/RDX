@@ -53,9 +53,15 @@ fn enable_per_monitor_dpi() {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(|s| s.as_str()) == Some("--kb-hook") {
+        let parent_pid = args.get(1).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let cap_sys = args.get(2).map(|s| s != "0").unwrap_or(true);
+        viewer::run_kb_hook_helper(parent_pid, cap_sys);
+        return;
+    }
     enable_per_monitor_dpi();
     net::enable_high_precision_timer();
-    let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() && args[0] != "--tray" && args[0] != "--host-ui" {
         attach_parent_console();
     }
