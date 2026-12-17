@@ -22,13 +22,19 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Version (incrémentée à chaque push)
+      - name: Version (incrémentée à chaque push, repart à 0 sur nouveau minor)
         id: ver
         shell: pwsh
         run: |
           $base = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+)\.(\d+)\.\d+"').Matches[0].Groups
-          $v = "$($base[1].Value).$($base[2].Value).${{ github.run_number }}"
+          $maj = $base[1].Value
+          $min = $base[2].Value
+          $first = git log -S "version = `"$maj.$min." --reverse --format=%H | Select-Object -First 1
+          $patch = if ($first) { [int](git rev-list --count "$first..HEAD") } else { 0 }
+          $v = "$maj.$min.$patch"
           "version=$v" >> $env:GITHUB_OUTPUT
           "RDX_VERSION=$v" >> $env:GITHUB_ENV
 
