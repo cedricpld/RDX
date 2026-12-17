@@ -39,10 +39,3 @@
    - Click **Enable** (and optionally *To Tray* / *Start automatically with Windows*).
 3. **On the local PC** (*Control* tab):
    - Paste the remote PC's public key, enter the 6-digit 2FA code, and click **Connect**.
-
-## Code Signing Policy
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-
-- **Build & signing**: official binaries (`remdx.exe`) are built and signed exclusively through GitHub Actions from this repository.
-- **Scope**: no locally compiled binaries are signed.
-- **Team**: single maintainer (`cedricpld`).

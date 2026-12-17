@@ -71,6 +71,79 @@ static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HOOK_HITS: AtomicU32 = AtomicU32::new(0);
 static HOOK_SWALLOWED: AtomicU32 = AtomicU32::new(0);
 static HOOK_DIAG: AtomicU32 = AtomicU32::new(0);
+static LAST_FG_PID: AtomicU32 = AtomicU32::new(0);
+static DEV_MODE: AtomicBool = AtomicBool::new(false);
+static RECENT_EVENTS: OnceLock<Mutex<std::collections::VecDeque<String>>> = OnceLock::new();
+static LOG_QUEUE: OnceLock<mpsc::SyncSender<String>> = OnceLock::new();
+
+pub fn set_dev_mode(enabled: bool) {
+    DEV_MODE.store(enabled, Ordering::Relaxed);
+}
+
+pub fn recent_debug_events() -> Vec<String> {
+    RECENT_EVENTS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|q| q.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+pub fn debug_log_path() -> std::path::PathBuf {
+    config::dir().join("debug.log")
+}
+
+fn push_dev_event(line: String) {
+    if !DEV_MODE.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(q) = LOG_QUEUE.get() {
+        let _ = q.try_send(line);
+    }
+}
+
+/// Relâche les modificateurs locaux (Alt, Ctrl, Win) si Windows les croit encore enfoncés
+/// (empêche le bug d'Alt bloqué virtuellement sur le PC local après perte de focus / fin de session).
+pub fn release_local_modifiers() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    };
+    let mods: &[(u16, u16, bool)] = &[
+        (VK_LMENU.0, 0x38, false),
+        (VK_RMENU.0, 0x38, true),
+        (VK_LCONTROL.0, 0x1D, false),
+        (VK_RCONTROL.0, 0x1D, true),
+        (VK_LWIN.0, 0x5B, true),
+        (VK_RWIN.0, 0x5C, true),
+    ];
+    let mut to_release = Vec::new();
+    for &(vk, sc, ext) in mods {
+        let state = unsafe { GetAsyncKeyState(vk as i32) };
+        if (state as u16 & 0x8000) != 0 {
+            let mut flags = KEYEVENTF_KEYUP;
+            if ext {
+                flags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            to_release.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(vk),
+                        wScan: sc,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: RDX_INJECTED_TAG,
+                    },
+                },
+            });
+        }
+    }
+    if !to_release.is_empty() {
+        unsafe {
+            SendInput(&to_release, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+}
 static HOOK_TID: AtomicU32 = AtomicU32::new(0);
 static KEY_SENDER: OnceLock<Mutex<Option<P2pSender>>> = OnceLock::new();
 static KEY_QUEUE: OnceLock<mpsc::SyncSender<KeyEvent>> = OnceLock::new();
@@ -88,14 +161,11 @@ static FULLSCREEN_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FORCE_MINE: AtomicBool = AtomicBool::new(false);
 static ALT_CHORD: AtomicBool = AtomicBool::new(false);
 
-/// Appelé à chaque frame : met à jour l'état focus/plein écran utilisé par le hook clavier.
+/// Appelé à chaque frame : met à jour l'état focus utilisé par le hook clavier.
 pub fn set_window_focused(focused: bool, fullscreen: bool) {
     WINDOW_FOCUSED.store(focused, Ordering::Relaxed);
     FULLSCREEN_ACTIVE.store(fullscreen, Ordering::Relaxed);
-    let want = focused && SESSION_ACTIVE.load(Ordering::Relaxed) && CAPTURE_SYS_KEYS.load(Ordering::Relaxed);
-    if GRAB_STATE.swap(want, Ordering::Relaxed) != want {
-        post_hook_cmd(if want { WM_RDX_GRAB_ON } else { WM_RDX_GRAB_OFF });
-    }
+    let _ = GRAB_STATE.swap(false, Ordering::Relaxed);
 }
 
 /// Force le focus Win32 sur la fenêtre RDX (utile après passage en plein écran).
@@ -128,12 +198,15 @@ pub fn cursor_screen_pos_px() -> Option<(i32, i32)> {
     }
 }
 
-pub fn hook_stats() -> (bool, u32, u32, u32) {
+pub fn hook_stats() -> (bool, u32, u32, u32, bool, u32, u32) {
     (
         HOOK_ACTIVE.load(Ordering::Relaxed),
         HOOK_HITS.load(Ordering::Relaxed),
         HOOK_SWALLOWED.load(Ordering::Relaxed),
         HOOK_DIAG.load(Ordering::Relaxed),
+        WINDOW_FOCUSED.load(Ordering::Relaxed),
+        LAST_FG_PID.load(Ordering::Relaxed),
+        MY_PID.load(Ordering::Relaxed),
     )
 }
 
@@ -196,6 +269,32 @@ pub fn start_keyboard_subsystem() {
     if !HOOK_THREAD_STARTED.swap(true, Ordering::Relaxed) {
         let (tx, rx) = mpsc::sync_channel::<KeyEvent>(512);
         let _ = KEY_QUEUE.set(tx);
+        let _ = RECENT_EVENTS.set(Mutex::new(std::collections::VecDeque::with_capacity(8)));
+
+        // Thread logger asynchrone (0 I/O dans kb_hook_proc)
+        let (ltx, lrx) = mpsc::sync_channel::<String>(256);
+        let _ = LOG_QUEUE.set(ltx);
+        std::thread::Builder::new()
+            .name("rdx-dev-log".into())
+            .spawn(move || {
+                use std::io::Write;
+                let path = debug_log_path();
+                let mut file = std::fs::File::create(&path).ok();
+                while let Ok(line) = lrx.recv() {
+                    if let Some(m) = RECENT_EVENTS.get() {
+                        if let Ok(mut q) = m.lock() {
+                            if q.len() >= 6 {
+                                q.pop_front();
+                            }
+                            q.push_back(line.clone());
+                        }
+                    }
+                    if let Some(ref mut f) = file {
+                        let _ = writeln!(f, "{line}");
+                    }
+                }
+            })
+            .ok();
 
         // Thread forwarder réseau (seul endroit qui touche au Mutex `KEY_SENDER`)
         std::thread::Builder::new()
@@ -361,6 +460,7 @@ pub fn set_session_keyboard(session_active: bool, capture_sys_keys: bool, sender
         CTRL_DOWN.store(false, Ordering::Relaxed);
         ALT_DOWN.store(false, Ordering::Relaxed);
         WIN_DOWN.store(false, Ordering::Relaxed);
+        release_local_modifiers();
     }
 }
 
@@ -451,6 +551,7 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
         if !fg.0.is_null() {
             let mut fg_pid = 0u32;
             GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+            LAST_FG_PID.store(fg_pid, Ordering::Relaxed);
             is_my_window = (sub_hwnd != 0 && fg.0 as isize == sub_hwnd)
                 || (fg_pid != 0 && fg_pid == MY_PID.load(Ordering::Relaxed));
         }
@@ -468,6 +569,17 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
     }
     if !is_my_window {
         HOOK_DIAG.store(4, Ordering::Relaxed);
+        if DEV_MODE.load(Ordering::Relaxed) {
+            let vk = (k.vkCode & 0xFFFF) as u16;
+            let up = (k.flags.0 & LLKHF_UP.0) != 0;
+            push_dev_event(format!(
+                "PASS(d=4) vk=0x{vk:02X} {} f={} fg={} me={}",
+                if up { "UP" } else { "DN" },
+                WINDOW_FOCUSED.load(Ordering::Relaxed) as u8,
+                LAST_FG_PID.load(Ordering::Relaxed),
+                MY_PID.load(Ordering::Relaxed)
+            ));
+        }
         return CallNextHookEx(None, code, wp, lp);
     }
 
@@ -482,12 +594,16 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
     let sc = (k.scanCode & 0xFF) as u16;
 
     if dispatch_key_event(vk, sc, ext, !up) {
-        // Une fois Alt avalé dans notre fenêtre, on garde la main jusqu'au relâchement d'Alt
-        if vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0 {
-            ALT_CHORD.store(!up, Ordering::Relaxed);
-        }
         HOOK_SWALLOWED.fetch_add(1, Ordering::Relaxed);
         HOOK_DIAG.store(9, Ordering::Relaxed);
+        if DEV_MODE.load(Ordering::Relaxed) {
+            push_dev_event(format!(
+                "SWALLOW(d=9) vk=0x{vk:02X} {} alt={} f={}",
+                if up { "UP" } else { "DN" },
+                ALT_DOWN.load(Ordering::Relaxed) as u8,
+                WINDOW_FOCUSED.load(Ordering::Relaxed) as u8,
+            ));
+        }
         // LRESULT(1) empêche l'exécution locale (Win, Alt+Tab, Ctrl+Shift+Echap, etc.)
         return LRESULT(1);
     }

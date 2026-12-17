@@ -134,6 +134,7 @@ pub struct RdxApp {
     hwnd_registered: bool,
     start_hidden_in_tray: bool,
     lang_en: bool,
+    dev_hud: bool,
     quitting: bool,
     _tray: TrayGuard,
 }
@@ -278,7 +279,9 @@ impl RdxApp {
         let clip_sync = conf.get("clipboard_sync").map(|v| v != "0").unwrap_or(true);
         let show_cursor = conf.get("show_remote_cursor").map(|v| v == "1").unwrap_or(false);
         let lang_en = conf.get("lang").map(|v| v.eq_ignore_ascii_case("en")).unwrap_or(false);
+        let dev_hud = conf.get("dev_hud").map(|v| v == "1").unwrap_or(false);
         tray::set_english(lang_en);
+        viewer::set_dev_mode(dev_hud);
         let cap_sys = conf.get("capture_sys_keys").map(|v| v != "0").unwrap_or(true);
         let local_monitors = list_monitors().unwrap_or_default();
         let initial_page = if remote_key.is_empty() && !authorized_peers.is_empty() {
@@ -347,6 +350,7 @@ impl RdxApp {
             hwnd_registered: false,
             start_hidden_in_tray: start_in_tray,
             lang_en,
+            dev_hud,
             quitting: false,
             _tray: tray_guard,
         }
@@ -375,7 +379,9 @@ impl RdxApp {
         self.conf.insert("clipboard_sync".into(), if self.clipboard_sync { "1" } else { "0" }.into());
         self.conf.insert("show_remote_cursor".into(), if self.show_remote_cursor { "1" } else { "0" }.into());
         self.conf.insert("lang".into(), if self.lang_en { "en" } else { "fr" }.into());
+        self.conf.insert("dev_hud".into(), if self.dev_hud { "1" } else { "0" }.into());
         tray::set_english(self.lang_en);
+        viewer::set_dev_mode(self.dev_hud);
         self.conf.insert("capture_sys_keys".into(), if self.capture_sys_keys { "1" } else { "0" }.into());
         let _ = config::save(&self.conf);
     }
@@ -643,6 +649,7 @@ impl RdxApp {
         let is_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         viewer::set_window_focused(is_focused, self.is_fullscreen);
         if !is_focused {
+            viewer::release_local_modifiers();
             if let Some(ref sess) = self.session {
                 viewer::release_remote_modifiers(&sess.sender);
             }
@@ -874,9 +881,9 @@ impl RdxApp {
                     } else {
                         tr(en, "P2P Direct", "Direct P2P")
                     };
-                    let (hook_ok, hook_hits, hook_swallowed, hook_diag) = viewer::hook_stats();
+                    let (hook_ok, hook_hits, hook_swallowed, hook_diag, wf, fg_p, my_p) = viewer::hook_stats();
                     let hook_str = if hook_ok {
-                        format!("{} ({hook_swallowed}/{hook_hits} · d={hook_diag})", tr(en, "Actif", "Active"))
+                        format!("{} ({hook_swallowed}/{hook_hits} · d={hook_diag} f={} p={fg_p}/{my_p})", tr(en, "Actif", "Active"), wf as u8)
                     } else {
                         format!("{} (d={hook_diag})", tr(en, "Secours WndProc", "Fallback WndProc"))
                     };
@@ -1176,6 +1183,53 @@ impl RdxApp {
             if q_changed {
                 self.sync_live_quality();
             }
+        }
+
+        // HUD développeur permanent en bas à gauche (non-cliquable, ne gêne jamais le clavier/souris)
+        if self.dev_hud {
+            let (rtt, fps, mbps, is_relay) = if let Some(ref sess) = self.session {
+                let tel = &sess.sender.telemetry;
+                (
+                    tel.rtt_ms.load(Ordering::Relaxed),
+                    sess.fps.load(Ordering::Relaxed),
+                    tel.rx_kbps.load(Ordering::Relaxed) as f32 / 1000.0,
+                    tel.is_relay.load(Ordering::Relaxed),
+                )
+            } else {
+                (0, 0, 0.0, false)
+            };
+            let (hook_ok, hook_hits, hook_swallowed, hook_diag, wf, fg_p, my_p) = viewer::hook_stats();
+            let evs = viewer::recent_debug_events();
+            egui::Area::new(Id::new("remdx_dev_hud"))
+                .order(egui::Order::Foreground)
+                .interactable(false)
+                .anchor(Align2::LEFT_BOTTOM, Vec2::new(12.0, -12.0))
+                .show(ctx, |ui| {
+                    egui::Frame::none()
+                        .fill(Color32::from_rgba_unmultiplied(16, 16, 16, 210))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(60, 60, 60)))
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(Margin::symmetric(10.0, 8.0))
+                        .show(ui, |ui| {
+                            let mode = if is_relay { "RELAY" } else { "P2P" };
+                            ui.label(
+                                RichText::new(format!("{mode} · {rtt}ms · {fps} FPS · {mbps:.1} Mbps · FS={}", self.is_fullscreen as u8))
+                                    .font(FontId::monospace(11.0))
+                                    .color(W_ACCENT),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "Hook={} · sw={hook_swallowed}/{hook_hits} · d={hook_diag} · f={} · p={fg_p}/{my_p}",
+                                    hook_ok as u8, wf as u8
+                                ))
+                                .font(FontId::monospace(11.0))
+                                .color(W_TEXT),
+                            );
+                            for line in evs {
+                                ui.label(RichText::new(line).font(FontId::monospace(10.0)).color(W_SUBTEXT));
+                            }
+                        });
+                });
         }
     }
 }
@@ -2346,6 +2400,52 @@ impl RdxApp {
                 let _ = win11_neutral_btn_rect(ui, ctx, icons, br, None, lbl);
             },
         );
+
+        ui.add_space(3.0);
+
+        let mut dev_ch = false;
+        settings_toggle_card(
+            ui,
+            ctx,
+            &mut self.icons,
+            "set_dev_hud",
+            Lucide::SlidersHorizontal,
+            tr(en, "Mode développeur (HUD & logs d'audit)", "Developer mode (HUD & audit logs)"),
+            tr(
+                en,
+                "Affiche un HUD en direct sur le stream et enregistre les événements dans debug.log",
+                "Shows a live HUD overlay on the stream and records events to debug.log",
+            ),
+            &mut self.dev_hud,
+            &mut dev_ch,
+        );
+        if dev_ch {
+            self.persist_conf();
+        }
+        if self.dev_hud {
+            ui.add_space(3.0);
+            let mut open_log = false;
+            let log_p = viewer::debug_log_path();
+            settings_row(
+                ui,
+                ctx,
+                &mut self.icons,
+                "set_open_log",
+                Lucide::Clipboard,
+                tr(en, "Journal d'audit (debug.log)", "Audit log (debug.log)"),
+                &log_p.display().to_string(),
+                124.0,
+                |ui, icons, r| {
+                    let br = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
+                    if win11_neutral_btn_rect(ui, ctx, icons, br, None, tr(en, "Ouvrir le log", "Open log")) {
+                        open_log = true;
+                    }
+                },
+            );
+            if open_log {
+                let _ = std::process::Command::new("notepad.exe").arg(&log_p).spawn();
+            }
+        }
 
         ui.add_space(16.0);
         section_label(ui, tr(en, "Presse-papiers & Clavier", "Clipboard & Keyboard"));
