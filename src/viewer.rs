@@ -543,7 +543,7 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
     }
 
     let sub_hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
-    let mut is_my_window = FORCE_MINE.load(Ordering::Relaxed);
+    let mut is_my_window = WINDOW_FOCUSED.load(Ordering::Relaxed) || FORCE_MINE.load(Ordering::Relaxed);
     if !is_my_window {
         let fg = GetForegroundWindow();
         if !fg.0.is_null() {
