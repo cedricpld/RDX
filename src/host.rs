@@ -605,11 +605,22 @@ fn handle_host_alt_tab(vk: u16, down: bool) -> bool {
             if let Ok(mut g) = m.lock() {
                 if g.0.is_empty() {
                     unsafe extern "system" fn enum_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+                        use windows::Win32::Foundation::RECT;
+                        use windows::Win32::UI::WindowsAndMessaging::{
+                            GetShellWindow, GetWindow, GetWindowRect, GW_OWNER,
+                        };
+                        if hwnd == GetShellWindow() {
+                            return BOOL(1);
+                        }
                         if IsWindowVisible(hwnd).as_bool() && GetWindowTextLengthW(hwnd) > 0 {
                             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                            if (ex & WS_EX_TOOLWINDOW.0) == 0 && (ex & WS_EX_NOACTIVATE.0) == 0 {
-                                let list = &mut *(lp.0 as *mut Vec<isize>);
-                                list.push(hwnd.0 as isize);
+                            let has_owner = GetWindow(hwnd, GW_OWNER).map(|h| !h.0.is_null()).unwrap_or(false);
+                            if (ex & WS_EX_TOOLWINDOW.0) == 0 && (ex & WS_EX_NOACTIVATE.0) == 0 && !has_owner {
+                                let mut r = RECT::default();
+                                if GetWindowRect(hwnd, &mut r).is_ok() && (r.right - r.left) > 50 && (r.bottom - r.top) > 50 {
+                                    let list = &mut *(lp.0 as *mut Vec<isize>);
+                                    list.push(hwnd.0 as isize);
+                                }
                             }
                         }
                         BOOL(1)
