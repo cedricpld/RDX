@@ -161,11 +161,37 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     set_svc_state(SERVICE_START_PENDING);
     set_svc_state(SERVICE_RUNNING);
 
+    // Auto-update silencieux du service SYSTEM en arrière-plan (zéro UAC requis)
+    let update_restart = std::sync::Arc::new(AtomicBool::new(false));
+    let upd_flag = update_restart.clone();
+    std::thread::spawn(move || {
+        let exe = installed_exe();
+        let _ = std::fs::remove_file(exe.with_extension("exe.old"));
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        while !STOP_SVC.load(Ordering::Relaxed) {
+            if let Ok(Some(rel)) = crate::update::check() {
+                if crate::update::install_service_binary(&rel, &exe).is_ok() {
+                    upd_flag.store(true, Ordering::Relaxed);
+                }
+            }
+            for _ in 0..900 {
+                if STOP_SVC.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+    });
+
     while !STOP_SVC.load(Ordering::Relaxed) {
         let sess_id = WTSGetActiveConsoleSessionId();
         if sess_id != 0xFFFF_FFFF {
             if let Some(child_proc) = spawn_system_agent_in_session(sess_id) {
                 while !STOP_SVC.load(Ordering::Relaxed) {
+                    if update_restart.swap(false, Ordering::Relaxed) {
+                        let _ = windows::Win32::System::Threading::TerminateProcess(child_proc, 0);
+                        break;
+                    }
                     if WaitForSingleObject(child_proc, 1000).0 == 0 {
                         break;
                     }

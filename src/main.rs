@@ -24,7 +24,7 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
-const HELP: &str = "RemDX v0.4 — Bureau distant P2P chiffré (Noise KK + TOTP + Hole Punching UDP)
+const HELP: &str = "RemDX v0.5 — Bureau distant P2P chiffré (Noise KK + TOTP + Hole Punching UDP)
 
 Usage :
   rdx                                  Lance l'interface graphique (mode par défaut)

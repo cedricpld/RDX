@@ -120,6 +120,32 @@ pub enum UpdState {
 pub static STATE: std::sync::Mutex<UpdState> = std::sync::Mutex::new(UpdState::Idle);
 
 /// VÃ©rifie au dÃ©marrage puis toutes les 6 h, en arriÃ¨re-plan.
+/// Met à jour silencieusement le binaire du service (`C:\Program Files\RemDX\remdx.exe`)
+/// sans UAC (appelé depuis `RemDXService` qui tourne déjà en `SYSTEM`).
+pub fn install_service_binary(rel: &Release, exe_path: &std::path::Path) -> Result<()> {
+    let tmp = exe_path.with_extension("exe.new");
+    let old = exe_path.with_extension("exe.old");
+    let st = Command::new("curl.exe")
+        .args(["-fsSL", "--max-time", "300", "-o"])
+        .arg(&tmp)
+        .arg(&rel.url)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
+    if !st.success() || std::fs::metadata(&tmp).map(|m| m.len() < 500_000).unwrap_or(true) {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("Téléchargement échoué");
+    }
+    let _ = std::fs::remove_file(&old);
+    if exe_path.exists() {
+        std::fs::rename(exe_path, &old)?;
+    }
+    if let Err(e) = std::fs::rename(&tmp, exe_path) {
+        let _ = std::fs::rename(&old, exe_path);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
 pub fn spawn_checker(ctx: eframe::egui::Context) {
     std::thread::Builder::new()
         .name("rdx-update".into())
