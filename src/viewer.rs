@@ -542,10 +542,8 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
         return CallNextHookEx(None, code, wp, lp);
     }
 
-    let mut is_my_window = WINDOW_FOCUSED.load(Ordering::Relaxed)
-        || FORCE_MINE.load(Ordering::Relaxed)
-        || ALT_CHORD.load(Ordering::Relaxed);
     let sub_hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
+    let mut is_my_window = FORCE_MINE.load(Ordering::Relaxed);
     if !is_my_window {
         let fg = GetForegroundWindow();
         if !fg.0.is_null() {
@@ -554,17 +552,6 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
             LAST_FG_PID.store(fg_pid, Ordering::Relaxed);
             is_my_window = (sub_hwnd != 0 && fg.0 as isize == sub_hwnd)
                 || (fg_pid != 0 && fg_pid == MY_PID.load(Ordering::Relaxed));
-        }
-    }
-    // En plein écran, si le curseur est dans la fenêtre RDX (ex. sur un second écran où winit
-    // rapporte `focused=false` après transition fullscreen), on capture quand même le clavier !
-    if !is_my_window && FULLSCREEN_ACTIVE.load(Ordering::Relaxed) && sub_hwnd != 0 {
-        let mut r = windows::Win32::Foundation::RECT::default();
-        let mut pt = POINT::default();
-        if GetWindowRect(HWND(sub_hwnd as *mut _), &mut r).is_ok() && GetCursorPos(&mut pt).is_ok() {
-            if pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom {
-                is_my_window = true;
-            }
         }
     }
     if !is_my_window {
