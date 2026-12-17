@@ -489,6 +489,9 @@ fn inject_input(m: &[u8], desk: RECT) -> Result<()> {
                 let full_sc = if ext { 0xE000 | (sc as u32) } else { sc as u32 };
                 vk = unsafe { MapVirtualKeyW(full_sc, MAPVK_VSC_TO_VK_EX) as u16 };
             }
+            if handle_host_alt_tab(vk, down) {
+                return Ok(());
+            }
             let mut flags = KEYBD_EVENT_FLAGS(0);
             if vk == 0 {
                 flags |= KEYEVENTF_SCANCODE;
@@ -562,6 +565,78 @@ fn poll_cursor_shape_change() -> Option<u8> {
     } else {
         None
     }
+}
+
+/// Contournement UIPI Windows 11 (sans droits admin) :
+/// `SendInput(Alt+Tab)` est ignoré par le Shell Windows 11 sans `uiAccess`.
+/// On énumère donc les fenêtres Alt+Tab dans l'ordre Z et on bascule avec `SwitchToThisWindow`.
+fn handle_host_alt_tab(vk: u16, down: bool) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering as AOrd};
+    use std::sync::{Mutex, OnceLock};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowLongW, GetWindowTextLengthW, IsWindowVisible, SwitchToThisWindow,
+        GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+
+    static ALT_HELD: AtomicBool = AtomicBool::new(false);
+    static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
+    static CYCLE: OnceLock<Mutex<(Vec<isize>, usize)>> = OnceLock::new();
+
+    if vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0 {
+        ALT_HELD.store(down, AOrd::Relaxed);
+        if !down {
+            if let Some(m) = CYCLE.get() {
+                if let Ok(mut g) = m.lock() {
+                    g.0.clear();
+                    g.1 = 0;
+                }
+            }
+        }
+        return false; // laisse Alt passer pour Alt+F4, Alt+Espace, etc.
+    }
+    if vk == VK_LSHIFT.0 || vk == VK_RSHIFT.0 || vk == VK_SHIFT.0 {
+        SHIFT_HELD.store(down, AOrd::Relaxed);
+        return false;
+    }
+    if vk == VK_TAB.0 && ALT_HELD.load(AOrd::Relaxed) {
+        if down {
+            let m = CYCLE.get_or_init(|| Mutex::new((Vec::new(), 0)));
+            if let Ok(mut g) = m.lock() {
+                if g.0.is_empty() {
+                    unsafe extern "system" fn enum_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+                        if IsWindowVisible(hwnd).as_bool() && GetWindowTextLengthW(hwnd) > 0 {
+                            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                            if (ex & WS_EX_TOOLWINDOW.0) == 0 && (ex & WS_EX_NOACTIVATE.0) == 0 {
+                                let list = &mut *(lp.0 as *mut Vec<isize>);
+                                list.push(hwnd.0 as isize);
+                            }
+                        }
+                        BOOL(1)
+                    }
+                    let mut list: Vec<isize> = Vec::new();
+                    unsafe {
+                        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut list as *mut Vec<isize> as isize));
+                    }
+                    g.0 = list;
+                    g.1 = 0;
+                }
+                if g.0.len() > 1 {
+                    if SHIFT_HELD.load(AOrd::Relaxed) {
+                        g.1 = if g.1 == 0 { g.0.len() - 1 } else { g.1 - 1 };
+                    } else {
+                        g.1 = (g.1 + 1) % g.0.len();
+                    }
+                    let target = g.0[g.1];
+                    unsafe {
+                        SwitchToThisWindow(HWND(target as *mut _), true);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+    false
 }
 
 fn release_modifiers() {
