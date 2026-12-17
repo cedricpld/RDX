@@ -2524,11 +2524,11 @@ impl RdxApp {
             |ui, icons, r| {
                 let br = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
                 let (ic, lbl) = if svc_installed {
-                    (Some(Lucide::Check), tr(en, "Service installé", "Service installed"))
+                    (Some(Lucide::RefreshCw), tr(en, "Mettre à jour (Admin)", "Update service (Admin)"))
                 } else {
                     (None, tr(en, "Installer (Admin)", "Install (Admin)"))
                 };
-                if win11_neutral_btn_rect(ui, ctx, icons, br, ic, lbl) && !svc_installed {
+                if win11_neutral_btn_rect(ui, ctx, icons, br, ic, lbl) {
                     do_install_svc = true;
                 }
             },
