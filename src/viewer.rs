@@ -152,6 +152,7 @@ static KEY_QUEUE: OnceLock<mpsc::SyncSender<KeyEvent>> = OnceLock::new();
 static HOOK_THREAD_STARTED: AtomicBool = AtomicBool::new(false);
 static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
 static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+static MAIN_HOOK: AtomicIsize = AtomicIsize::new(0);
 
 const WM_RDX_REHOOK: u32 = WM_APP + 11;
 const WM_RDX_UNHOOK: u32 = WM_APP + 12;
@@ -374,7 +375,43 @@ pub fn start_keyboard_subsystem() {
     }
 }
 
+unsafe fn install_main_hook() {
+    let prev = MAIN_HOOK.swap(0, Ordering::Relaxed);
+    if prev != 0 {
+        let _ = UnhookWindowsHookEx(HHOOK(prev as *mut _));
+    }
+    let hmod = GetModuleHandleW(None).unwrap_or_default();
+    let res = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), hmod, 0)
+        .or_else(|_| SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), None, 0));
+    match res {
+        Ok(h) => {
+            MAIN_HOOK.store(h.0 as isize, Ordering::Relaxed);
+            HOOK_ACTIVE.store(true, Ordering::Relaxed);
+            push_dev_event(format!("HOOK_INSTALL_MAIN ok=1 tid={}", GetCurrentThreadId()));
+        }
+        Err(e) => {
+            HOOK_ACTIVE.store(false, Ordering::Relaxed);
+            push_dev_event(format!("HOOK_INSTALL_MAIN ok=0 err={e:?}"));
+        }
+    }
+}
+
+unsafe fn uninstall_main_hook() {
+    let prev = MAIN_HOOK.swap(0, Ordering::Relaxed);
+    if prev != 0 {
+        let _ = UnhookWindowsHookEx(HHOOK(prev as *mut _));
+    }
+    HOOK_ACTIVE.store(false, Ordering::Relaxed);
+}
+
 fn post_hook_cmd(msg: u32) {
+    let hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
+    if hwnd != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(hwnd as *mut _), msg, WPARAM(0), LPARAM(0));
+        }
+        return;
+    }
     let tid = HOOK_TID.load(Ordering::Acquire);
     if tid != 0 {
         unsafe {
@@ -594,6 +631,14 @@ unsafe extern "system" fn subclass_wnd_proc(
     lp: isize,
 ) -> isize {
     match msg {
+        WM_RDX_REHOOK => {
+            install_main_hook();
+            return 0;
+        }
+        WM_RDX_UNHOOK => {
+            uninstall_main_hook();
+            return 0;
+        }
         WM_SETFOCUS => {
             let prev = WINDOW_FOCUSED.swap(true, Ordering::Relaxed);
             push_dev_event(format!("WM_SETFOCUS prev={}", prev as u8));
