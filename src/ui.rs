@@ -111,6 +111,7 @@ pub struct RdxApp {
     host_error: Option<String>,
     qr_tex: Option<(String, TextureHandle)>,
     show_qr: bool,
+    totp_import_input: String,
     copied_until: Option<(Instant, &'static str)>,
 
     // Session active
@@ -331,6 +332,7 @@ impl RdxApp {
             host_error: None,
             qr_tex: None,
             show_qr: false,
+            totp_import_input: String::new(),
             copied_until: None,
 
             session: None,
@@ -2233,11 +2235,31 @@ impl RdxApp {
                                 ui.add_space(6.0);
                                 ui.label(RichText::new(&b32).font(FontId::monospace(12.0)).color(W_TEXT));
                                 ui.add_space(4.0);
-                                let c_b32 = self.is_copied("b32");
-                                if ui.button(if c_b32 { tr(en, "Clé copiée", "Key copied") } else { tr(en, "Copier la clé manuelle", "Copy manual key") }).clicked() {
-                                    ctx.copy_text(b32);
-                                    self.mark_copied("b32");
-                                }
+                                ui.horizontal(|ui| {
+                                    let c_b32 = self.is_copied("b32");
+                                    if ui.button(if c_b32 { tr(en, "Clé copiée", "Key copied") } else { tr(en, "Copier la clé manuelle", "Copy manual key") }).clicked() {
+                                        ctx.copy_text(b32);
+                                        self.mark_copied("b32");
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.totp_import_input)
+                                            .hint_text(tr(en, "Importer clé Base32...", "Import Base32 key..."))
+                                            .desired_width(170.0),
+                                    );
+                                    if ui.button(tr(en, "Importer", "Import")).clicked() {
+                                        match config::import_totp_b32(&self.totp_import_input) {
+                                            Ok(()) => {
+                                                self.totp_import_input.clear();
+                                                self.qr_tex = None;
+                                                self.host_error = None;
+                                            }
+                                            Err(e) => self.host_error = Some(format!("{e:#}")),
+                                        }
+                                    }
+                                });
                             });
                         });
                     });

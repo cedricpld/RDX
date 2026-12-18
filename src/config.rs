@@ -155,6 +155,23 @@ pub fn totp_b32_and_uri() -> Result<(String, String)> {
     Ok((b32, uri))
 }
 
+/// Importe une clé TOTP Base32 existante (permet de réutiliser une seule entrée Google Authenticator sur plusieurs PCs).
+pub fn import_totp_b32(b32: &str) -> Result<()> {
+    let clean: String = b32
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let secret = data_encoding::BASE32_NOPAD
+        .decode(clean.trim_end_matches('=').as_bytes())
+        .context("Clé Base32 invalide")?;
+    if secret.len() < 10 {
+        return Err(anyhow!("Clé TOTP trop courte"));
+    }
+    save_secret("totp.secret", &secret)?;
+    Ok(())
+}
+
 pub fn signal_server(c: &Conf) -> String {
     c.get("signal_server")
         .map(|s| s.trim().to_string())
