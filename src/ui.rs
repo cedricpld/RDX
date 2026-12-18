@@ -1880,7 +1880,7 @@ impl RdxApp {
             ctx,
             &mut self.icons,
             "ctrl_fs_toggle",
-            Lucide::Maximize2,
+            Lucide::Fullscreen,
             tr(en, "Plein écran automatique", "Auto fullscreen"),
             tr(en, "Ouvre la session en plein écran avec la barre supérieure RDP auto-masquée", "Opens session in fullscreen with auto-hiding RDP top bar"),
             &mut self.start_fullscreen,
@@ -1993,6 +1993,24 @@ impl RdxApp {
         if let Some(ref err) = self.host_error {
             ui.add_space(6.0);
             info_bar(ui, err.as_str(), true);
+        }
+
+        ui.add_space(3.0);
+
+        let mut auto_host_ch = false;
+        settings_toggle_card(
+            ui,
+            ctx,
+            &mut self.icons,
+            "host_auto_share",
+            Lucide::ShieldCheck,
+            tr(en, "Rendre ce poste joignable au lancement", "Make this PC reachable on launch"),
+            tr(en, "Active le partage automatiquement si au moins un poste et la 2FA sont configurés", "Automatically starts sharing if at least one peer and 2FA are configured"),
+            &mut self.auto_host_on_start,
+            &mut auto_host_ch,
+        );
+        if auto_host_ch {
+            self.persist_conf();
         }
 
         ui.add_space(16.0);
@@ -2225,94 +2243,6 @@ impl RdxApp {
                     });
             }
         }
-
-        ui.add_space(16.0);
-        section_label(ui, tr(en, "Session Windows", "Windows Session"));
-
-        let mut auto_host_ch = false;
-        settings_toggle_card(
-            ui,
-            ctx,
-            &mut self.icons,
-            "host_auto_share",
-            Lucide::ShieldCheck,
-            tr(en, "Rendre ce poste joignable au lancement", "Make this PC reachable on launch"),
-            tr(en, "Active le partage automatiquement si au moins un poste et la 2FA sont configurés", "Automatically starts sharing if at least one peer and 2FA are configured"),
-            &mut self.auto_host_on_start,
-            &mut auto_host_ch,
-        );
-        if auto_host_ch {
-            self.persist_conf();
-        }
-
-        ui.add_space(3.0);
-
-        let mut auto_changed = false;
-        settings_toggle_card(
-            ui,
-            ctx,
-            &mut self.icons,
-            "host_autostart",
-            Lucide::Power,
-            tr(en, "Démarrage automatique avec Windows", "Start automatically with Windows"),
-            tr(en, "Lance l'application discrètement dans le Tray à l'ouverture de session", "Launches silently in the system tray at Windows sign-in"),
-            &mut self.autostart,
-            &mut auto_changed,
-        );
-        if auto_changed {
-            if let Err(e) = config::set_autostart(self.autostart) {
-                self.host_error = Some(format!("{e:#}"));
-                self.autostart = config::is_autostart_enabled();
-            }
-        }
-
-        if !self.local_monitors.is_empty() {
-            ui.add_space(3.0);
-            let cur_lbl = if self.default_monitor == MON_ALL {
-                tr(en, "Tous les écrans", "All displays").to_string()
-            } else {
-                self.local_monitors
-                    .iter()
-                    .find(|m| m.id == self.default_monitor)
-                    .map(|m| if en { format!("Display {} ({}×{})", m.id + 1, m.w, m.h) } else { format!("Écran {} ({}×{})", m.id + 1, m.w, m.h) })
-                    .unwrap_or_else(|| tr(en, "Écran 1", "Display 1").into())
-            };
-            let mons_copy = self.local_monitors.clone();
-            let mut mon_changed = false;
-
-            settings_row(
-                ui,
-                ctx,
-                &mut self.icons,
-                "host_default_screen",
-                Lucide::Layers,
-                tr(en, "Écran partagé par défaut", "Default shared display"),
-                tr(en, "Modifiable à tout moment depuis la barre supérieure pendant la session", "Can be switched anytime from the top bar during a session"),
-                195.0,
-                |ui, icons, r| {
-                    let dr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
-                    win11_dropdown_rect(ui, ctx, icons, "host_mon_dd", dr, &cur_lbl, |ui| {
-                        for m in &mons_copy {
-                            if ui.selectable_value(&mut self.default_monitor, m.id, m.detail_label_tr(en)).clicked() {
-                                mon_changed = true;
-                                ui.memory_mut(|mem| mem.close_popup());
-                            }
-                        }
-                        if mons_copy.len() > 1
-                            && ui
-                                .selectable_value(&mut self.default_monitor, MON_ALL, tr(en, "Tous les écrans (Bureau étendu)", "All displays (Extended desktop)"))
-                                .clicked()
-                        {
-                            mon_changed = true;
-                            ui.memory_mut(|mem| mem.close_popup());
-                        }
-                    });
-                },
-            );
-            if mon_changed {
-                self.persist_conf();
-            }
-        }
     }
 
     fn page_display(&mut self, ctx: &egui::Context, ui: &mut Ui) {
@@ -2465,12 +2395,82 @@ impl RdxApp {
         if cur_ch {
             self.persist_conf();
         }
+
+        if !self.local_monitors.is_empty() {
+            let en = self.lang_en;
+            ui.add_space(3.0);
+            let cur_lbl = if self.default_monitor == MON_ALL {
+                tr(en, "Tous les écrans", "All displays").to_string()
+            } else {
+                self.local_monitors
+                    .iter()
+                    .find(|m| m.id == self.default_monitor)
+                    .map(|m| if en { format!("Display {} ({}×{})", m.id + 1, m.w, m.h) } else { format!("Écran {} ({}×{})", m.id + 1, m.w, m.h) })
+                    .unwrap_or_else(|| tr(en, "Écran 1", "Display 1").into())
+            };
+            let mons_copy = self.local_monitors.clone();
+            let mut mon_changed = false;
+
+            settings_row(
+                ui,
+                ctx,
+                &mut self.icons,
+                "host_default_screen",
+                Lucide::Layers,
+                tr(en, "Écran partagé par défaut", "Default shared display"),
+                tr(en, "Modifiable à tout moment depuis la barre supérieure pendant la session", "Can be switched anytime from the top bar during a session"),
+                195.0,
+                |ui, icons, r| {
+                    let dr = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 15.0), Vec2::new(r.width(), 30.0));
+                    win11_dropdown_rect(ui, ctx, icons, "host_mon_dd", dr, &cur_lbl, |ui| {
+                        for m in &mons_copy {
+                            if ui.selectable_value(&mut self.default_monitor, m.id, m.detail_label_tr(en)).clicked() {
+                                mon_changed = true;
+                                ui.memory_mut(|mem| mem.close_popup());
+                            }
+                        }
+                        if mons_copy.len() > 1
+                            && ui
+                                .selectable_value(&mut self.default_monitor, MON_ALL, tr(en, "Tous les écrans (Bureau étendu)", "All displays (Extended desktop)"))
+                                .clicked()
+                        {
+                            mon_changed = true;
+                            ui.memory_mut(|mem| mem.close_popup());
+                        }
+                    });
+                },
+            );
+            if mon_changed {
+                self.persist_conf();
+            }
+        }
     }
 
     fn page_clipboard_net(&mut self, ctx: &egui::Context, ui: &mut Ui) {
         let en = self.lang_en;
 
         section_label(ui, tr(en, "Général", "General"));
+
+        let mut auto_changed = false;
+        settings_toggle_card(
+            ui,
+            ctx,
+            &mut self.icons,
+            "host_autostart",
+            Lucide::Power,
+            tr(en, "Démarrage automatique avec Windows", "Start automatically with Windows"),
+            tr(en, "Lance l'application discrètement dans le Tray à l'ouverture de session", "Launches silently in the system tray at Windows sign-in"),
+            &mut self.autostart,
+            &mut auto_changed,
+        );
+        if auto_changed {
+            if let Err(e) = config::set_autostart(self.autostart) {
+                self.host_error = Some(format!("{e:#}"));
+                self.autostart = config::is_autostart_enabled();
+            }
+        }
+
+        ui.add_space(3.0);
 
         // Langue (FR / EN)
         let mut new_en = self.lang_en;

@@ -115,6 +115,7 @@ pub enum Lucide {
     ChevronRight,
     ChevronDown,
     Maximize2,
+    Fullscreen,
     RestoreWin,
     Scaling,
     Minus,
@@ -178,6 +179,9 @@ impl Lucide {
             Lucide::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
             Lucide::Maximize2 => {
                 r#"<rect width="14" height="14" x="5" y="5" rx="1.5"/>"#
+            }
+            Lucide::Fullscreen => {
+                r#"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/>"#
             }
             Lucide::RestoreWin => {
                 r#"<rect width="11" height="11" x="4" y="9" rx="1.5"/><path d="M8 9V6.5A1.5 1.5 0 0 1 9.5 5h8A1.5 1.5 0 0 1 19 6.5v8a1.5 1.5 0 0 1-1.5 1.5H15"/>"#
