@@ -393,8 +393,13 @@ fn initiator_punch_and_handshake(
     let n1 = hs.write_message(&[], &mut hs_msg1)?;
     hs_msg1.truncate(n1);
 
-    let mut wire_msg1 = Vec::with_capacity(5 + n1);
-    wire_msg1.extend_from_slice(b"RDXH\x01");
+    let mut wire_msg1 = Vec::with_capacity(37 + n1);
+    if let Ok((_, my_pub, _)) = crate::config::ensure_identity() {
+        wire_msg1.extend_from_slice(b"RDXH\x02");
+        wire_msg1.extend_from_slice(&my_pub);
+    } else {
+        wire_msg1.extend_from_slice(b"RDXH\x01");
+    }
     wire_msg1.extend_from_slice(&hs_msg1);
 
     sock.set_read_timeout(Some(Duration::from_millis(90)))?;
@@ -625,6 +630,22 @@ fn responder_handshake(
                     let _ = send_on_path(&sock, &chosen, &msg2);
                     let _ = send_on_path(&sock, &chosen, &msg2);
                     return Ok(Some(spawn_rudp_with_cached_msg2(sock, chosen, transport, signal_relay, Some(msg2))));
+                }
+            } else if pkt.starts_with(b"RDXH\x02") && pkt.len() > 37 {
+                let mut peer_pub = [0u8; 32];
+                peer_pub.copy_from_slice(&pkt[5..37]);
+                let allow_any = crate::config::is_allow_any_2fa(&crate::config::load());
+                if allow_any || authorized_viewers.contains(&peer_pub) {
+                    if let Ok((transport, msg2, matched_key)) = try_respond_noise_any(my_priv, &[peer_pub], &pkt[37..]) {
+                        let chosen = if via_relay {
+                            PathTarget::Relay { signal: signal_relay.unwrap(), peer_key: matched_key }
+                        } else {
+                            PathTarget::Direct(src)
+                        };
+                        let _ = send_on_path(&sock, &chosen, &msg2);
+                        let _ = send_on_path(&sock, &chosen, &msg2);
+                        return Ok(Some(spawn_rudp_with_cached_msg2(sock, chosen, transport, signal_relay, Some(msg2))));
+                    }
                 }
             }
         }

@@ -100,6 +100,10 @@ pub fn load() -> Conf {
         .collect()
 }
 
+pub fn is_allow_any_2fa(c: &Conf) -> bool {
+    c.get("allow_any_2fa").map(|v| v == "1").unwrap_or(false)
+}
+
 pub fn save(c: &Conf) -> Result<()> {
     let s: String = c.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
     std::fs::write(dir().join("config.txt"), &s)?;

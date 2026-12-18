@@ -103,6 +103,7 @@ pub struct RdxApp {
     new_peer_name: String,
     new_peer_key: String,
     auto_host_on_start: bool,
+    allow_any_2fa: bool,
     default_monitor: u8,
     local_monitors: Vec<MonitorDesc>,
     autostart: bool,
@@ -254,6 +255,7 @@ impl RdxApp {
             .unwrap_or_default();
         let authorized_peers = config::load_authorized_peers(&conf);
         let auto_host_on_start = conf.get("auto_host").map(|v| v != "0").unwrap_or(true);
+        let allow_any_2fa = config::is_allow_any_2fa(&conf);
         let signal = config::signal_server(&conf);
         let codec = conf
             .get("codec_mode")
@@ -324,6 +326,7 @@ impl RdxApp {
             new_peer_name: String::new(),
             new_peer_key: String::new(),
             auto_host_on_start,
+            allow_any_2fa,
             default_monitor: default_mon,
             local_monitors,
             autostart: config::is_autostart_enabled(),
@@ -374,6 +377,7 @@ impl RdxApp {
         config::save_saved_remotes(&mut self.conf, &self.saved_remotes);
         config::save_authorized_peers(&mut self.conf, &self.authorized_peers);
         self.conf.insert("auto_host".into(), if self.auto_host_on_start { "1" } else { "0" }.into());
+        self.conf.insert("allow_any_2fa".into(), if self.allow_any_2fa { "1" } else { "0" }.into());
         self.conf.insert("signal_server".into(), self.signal_input.trim().into());
         self.conf.insert("codec_mode".into(), (self.qparams.codec as u8).to_string());
         self.conf.insert("bit_depth".into(), (self.qparams.depth as u8).to_string());
@@ -2012,6 +2016,28 @@ impl RdxApp {
             &mut auto_host_ch,
         );
         if auto_host_ch {
+            self.persist_conf();
+        }
+
+        ui.add_space(3.0);
+
+        let mut any_2fa_ch = false;
+        settings_toggle_card(
+            ui,
+            ctx,
+            &mut self.icons,
+            "host_allow_any_2fa",
+            Lucide::ShieldCheck,
+            tr(en, "Autoriser tout poste avec un code 2FA valide", "Allow any PC with a valid 2FA code"),
+            tr(
+                en,
+                "Permet de se connecter sans pré-enregistrer la clé du poste contrôleur (2FA toujours obligatoire)",
+                "Allows connecting without pre-registering the controller PC's key (2FA still required)",
+            ),
+            &mut self.allow_any_2fa,
+            &mut any_2fa_ch,
+        );
+        if any_2fa_ch {
             self.persist_conf();
         }
 

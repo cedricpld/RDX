@@ -57,8 +57,8 @@ pub fn spawn_background(initial_monitor: u8) -> Result<HostHandle> {
             authorized_keys.push(k);
         }
     }
-    if authorized_keys.is_empty() {
-        bail!("Ajoute d'abord au moins un poste autorisé.");
+    if authorized_keys.is_empty() && !config::is_allow_any_2fa(&c) {
+        bail!("Ajoute d'abord au moins un poste autorisé (ou active 'Autoriser tout poste avec 2FA').");
     }
     let (my_priv, my_pub, _) = config::ensure_identity()?;
     let totp_secret = config::load_secret("totp.secret")
